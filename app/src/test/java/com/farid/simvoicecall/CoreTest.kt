@@ -227,4 +227,14 @@ class CoreTest {
         assertEquals("+8801812345678", kept[0].phone)
         assertEquals(1, skipped)
     }
+
+    @Test fun incomingAiReplyCleaning() {
+        val (clean1, end1) = GeminiClient.cleanReplyForSpeech("**ধন্যবাদ**, আপনার অর্ডার নোট হয়েছে। [END_CALL]")
+        assertEquals("ধন্যবাদ, আপনার অর্ডার নোট হয়েছে।", clean1)
+        assertTrue(end1)
+
+        val (clean2, end2) = GeminiClient.cleanReplyForSpeech("- জি, ডেলিভারি আগামীকাল যাবে।\n  আপনার ঠিকানাটি বলবেন?")
+        assertEquals("জি, ডেলিভারি আগামীকাল যাবে। আপনার ঠিকানাটি বলবেন?", clean2)
+        assertTrue(!end2)
+    }
 }

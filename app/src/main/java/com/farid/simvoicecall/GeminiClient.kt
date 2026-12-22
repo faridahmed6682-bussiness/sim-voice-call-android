@@ -39,6 +39,32 @@ object GeminiClient {
 
     data class ModelInfo(val name: String, val displayName: String, val likelyFree: Boolean)
 
+    data class ChatMessage(val role: String, val text: String)
+
+    const val DEFAULT_INCOMING_GREETING =
+        "আসসালামু আলাইকুম। আমি এই নম্বরের এআই সহকারী বলছি। কীভাবে আপনাকে সাহায্য করতে পারি?"
+
+    const val DEFAULT_INCOMING_SYSTEM_PROMPT =
+        "তুমি বাংলাদেশের একজন ভদ্র ও দ্রুত উত্তর দেওয়া বাংলা ফোন অ্যাসিস্ট্যান্ট। " +
+        "ফোন কলে সরাসরি কথা হচ্ছে, তাই প্রতিটি উত্তর খুব ছোট (১–২টি সহজ বাক্য), স্বাভাবিক ও ভদ্র রাখো। " +
+        "কোনো markdown, বুলেট, ইমোজি বা তারকাচিহ্ন লিখবে না। " +
+        "কলারের প্রশ্ন বা বার্তা মন দিয়ে শোনো ও প্রাসঙ্গিক উত্তর দাও। " +
+        "কলার যদি বিদায় নেন বা কথা শেষ করতে চান, তবে সুন্দর বিদায় জানিয়ে একদম শেষে [END_CALL] লিখো।"
+
+    /**
+     * TTS-এর জন্য Gemini উত্তর পরিষ্কার করে এবং কল শেষ করার নির্দেশক [END_CALL] শনাক্ত করে।
+     */
+    fun cleanReplyForSpeech(raw: String): Pair<String, Boolean> {
+        val shouldEnd = raw.contains("[END_CALL]", ignoreCase = true)
+        val cleaned = raw
+            .replace(Regex("\\[END_CALL\\]", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("[*_#`~]+"), "")
+            .replace(Regex("^\\s*[-•]\\s*", RegexOption.MULTILINE), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        return cleaned to shouldEnd
+    }
+
     private fun request(path: String, method: String, apiKey: String, body: String?): String {
         val conn = URL(BASE + path).openConnection() as HttpURLConnection
         try {
@@ -125,6 +151,65 @@ object GeminiClient {
             "নিচের বাংলা ভয়েস মেসেজটি আরও সুন্দর, সহজ ও ভদ্র করে লিখে দাও। " +
             "৪-৬ বাক্য রাখো, {name} থাকলে রেখে দাও। শুধু নতুন লেখাটাই দাও।\n\n$current"
         }
+
+    /**
+     * ইনকামিং কলে কলারের সাথে multi-turn কথোপকথনের উত্তর তৈরি করে।
+     */
+    fun generateChatReply(
+        apiKey: String,
+        model: String,
+        systemInstruction: String,
+        history: List<ChatMessage>
+    ): String {
+        val contents = history.map { msg ->
+            val role = if (msg.role == "model") "model" else "user"
+            linkedMapOf<String, Any?>(
+                "role" to role,
+                "parts" to listOf(linkedMapOf<String, Any?>("text" to msg.text))
+            )
+        }
+        val payload = linkedMapOf<String, Any?>(
+            "contents" to contents,
+            "generationConfig" to linkedMapOf<String, Any?>(
+                "temperature" to 0.6,
+                "maxOutputTokens" to 180
+            )
+        )
+        if (systemInstruction.isNotBlank()) {
+            payload["system_instruction"] = linkedMapOf<String, Any?>(
+                "parts" to listOf(linkedMapOf<String, Any?>("text" to systemInstruction.trim()))
+            )
+        }
+        val body = MiniJson.stringify(payload)
+        val root = MiniJson.parse(
+            request("/models/$model:generateContent", "POST", apiKey, body)
+        ) as? Map<*, *> ?: throw GeminiError(0, "Gemini উত্তর বোঝা যায়নি")
+        val candidates = root["candidates"] as? List<*> ?: emptyList<Any?>()
+        val first = candidates.firstOrNull() as? Map<*, *>
+            ?: throw GeminiError(0, "Gemini কোনো উত্তর দেয়নি")
+        val content = first["content"] as? Map<*, *> ?: throw GeminiError(0, "Gemini উত্তর খালি")
+        val parts = content["parts"] as? List<*> ?: emptyList<Any?>()
+        val text = parts.mapNotNull { (it as? Map<*, *>)?.get("text")?.toString() }
+            .joinToString("").trim()
+        if (text.isEmpty()) throw GeminiError(0, "Gemini কোনো উত্তর দেয়নি")
+        return text
+    }
+
+    /** কল শেষে পুরো কথোপকথনের ছোট বাংলা সারাংশ তৈরি করে। */
+    fun summarizeCall(
+        apiKey: String,
+        model: String,
+        callerNumber: String,
+        history: List<ChatMessage>
+    ): String {
+        val transcript = history.joinToString("\n") { msg ->
+            val speaker = if (msg.role == "model") "AI" else "কলার"
+            "$speaker: ${msg.text}"
+        }
+        val prompt = "নিচের ইনকামিং ফোন কলের ($callerNumber) বাংলা সারাংশ ২–৩টি ছোট বাক্যে লিখো " +
+            "(কলার কী চেয়েছিলেন, কোনো নাম/ঠিকানা/অর্ডার থাকলে উল্লেখ করো, এবং করণীয় যদি থাকে):\n\n$transcript"
+        return generateText(apiKey, model, prompt)
+    }
 
     /**
      * Gemini TTS: উত্তর আসে raw PCM (L16, সাধারণত 24kHz mono) base64-এ;

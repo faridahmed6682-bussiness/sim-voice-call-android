@@ -64,6 +64,14 @@ object Prefs {
     const val DAILY_CALLS = "dailyCalls"
     const val DAILY_ANSWERED = "dailyAnswered"
     const val DAILY_DURATION_SEC = "dailyDurationSec"
+    const val AI_INCOMING_ENABLED = "aiIncomingEnabled"
+    const val AI_AUTO_ANSWER = "aiAutoAnswer"
+    const val AI_AUTO_ANSWER_DELAY_SEC = "aiAutoAnswerDelaySec"
+    const val AI_VOICE_MODE = "aiVoiceMode"          // DEVICE_TTS / GEMINI_TTS
+    const val AI_SYSTEM_PROMPT = "aiSystemPrompt"
+    const val AI_GREETING = "aiGreeting"
+    const val AI_MAX_TURNS = "aiMaxTurns"
+    const val AI_AUTO_SPEAKER = "aiAutoSpeaker"
 
     fun calledOrderIds(ctx: Context): MutableSet<String> =
         (p(ctx).getStringSet(CALLED_ORDER_IDS, emptySet()) ?: emptySet()).toMutableSet()
@@ -430,4 +438,77 @@ object TemplateStore {
         File(ctx.filesDir, "templates.json").writeText(MiniJson.stringify(maps))
     }
 }
+
+/** ইনকামিং Gemini AI কলের রেকর্ড ও সারাংশ। */
+data class AiCallRecord(
+    val id: String,
+    val callerNumber: String,
+    val startedAtMs: Long,
+    val durationSec: Long,
+    val turns: Int,
+    val summary: String,
+    val transcript: List<GeminiClient.ChatMessage>
+)
+
+/** ইনকামিং AI কলের সারাংশ স্টোর — filesDir/ai_call_logs.json (সর্বশেষ ৫০টি)। */
+object AiCallLogStore {
+    private const val FILE_NAME = "ai_call_logs.json"
+    private const val MAX_RECORDS = 50
+
+    @Synchronized fun list(ctx: Context): List<AiCallRecord> {
+        val f = File(ctx.filesDir, FILE_NAME)
+        if (!f.exists()) return emptyList()
+        return try {
+            val raw = MiniJson.parse(f.readText()) as? List<*> ?: return emptyList()
+            raw.mapNotNull { item ->
+                val m = item as? Map<*, *> ?: return@mapNotNull null
+                val msgsRaw = m["transcript"] as? List<*> ?: emptyList<Any?>()
+                val msgs = msgsRaw.mapNotNull { mm ->
+                    val cm = mm as? Map<*, *> ?: return@mapNotNull null
+                    val role = cm["role"]?.toString() ?: return@mapNotNull null
+                    val text = cm["text"]?.toString() ?: ""
+                    GeminiClient.ChatMessage(role, text)
+                }
+                AiCallRecord(
+                    id = m["id"]?.toString() ?: return@mapNotNull null,
+                    callerNumber = m["callerNumber"]?.toString() ?: "অজানা নম্বর",
+                    startedAtMs = (m["startedAtMs"] as? Number)?.toLong() ?: 0L,
+                    durationSec = (m["durationSec"] as? Number)?.toLong() ?: 0L,
+                    turns = (m["turns"] as? Number)?.toInt() ?: msgs.count { it.role == "user" },
+                    summary = m["summary"]?.toString() ?: "",
+                    transcript = msgs
+                )
+            }
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
+    @Synchronized fun add(ctx: Context, record: AiCallRecord) {
+        val updated = (listOf(record) + list(ctx)).take(MAX_RECORDS)
+        save(ctx, updated)
+    }
+
+    @Synchronized fun clear(ctx: Context) {
+        save(ctx, emptyList())
+    }
+
+    private fun save(ctx: Context, records: List<AiCallRecord>) {
+        val maps = records.map { r ->
+            linkedMapOf<String, Any?>(
+                "id" to r.id,
+                "callerNumber" to r.callerNumber,
+                "startedAtMs" to r.startedAtMs,
+                "durationSec" to r.durationSec,
+                "turns" to r.turns,
+                "summary" to r.summary,
+                "transcript" to r.transcript.map { m ->
+                    linkedMapOf<String, Any?>("role" to m.role, "text" to m.text)
+                }
+            )
+        }
+        File(ctx.filesDir, FILE_NAME).writeText(MiniJson.stringify(maps))
+    }
+}
+
 

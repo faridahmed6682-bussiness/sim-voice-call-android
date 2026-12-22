@@ -5,6 +5,7 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.media.AudioManager
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -12,16 +13,25 @@ import android.telecom.Call
 import android.telecom.VideoProfile
 import android.view.Gravity
 import android.view.View
+import android.view.WindowManager
 import android.widget.Button
 import android.widget.GridLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 
-/** চলমান/ইনকামিং কলের প্রফেশনাল স্ক্রিন: নম্বর, স্ট্যাটাস ব্যাজ, ধরুন/কাটুন/স্পিকার ও DTMF কীপ্যাড। */
+import android.widget.Toast
+
+/** চলমান/ইনকামিং কলের প্রফেশনাল স্ক্রিন: নম্বর, স্ট্যাটাস ব্যাজ, Gemini AI কথোপকথন প্যানেল, ধরুন/কাটুন/স্পিকার ও DTMF কীপ্যাড। */
 class InCallActivity : Activity() {
     private lateinit var numberText: TextView
     private lateinit var stateText: TextView
     private lateinit var avatarText: TextView
+    private lateinit var pad: GridLayout
+    private lateinit var aiPanel: LinearLayout
+    private lateinit var aiPhaseText: TextView
+    private lateinit var aiTranscriptText: TextView
+    private lateinit var aiAnswerBtn: Button
+    private lateinit var aiToggleBtn: Button
     private lateinit var answerBtn: Button
     private lateinit var speakerBtn: Button
     private val handler = Handler(Looper.getMainLooper())
@@ -36,6 +46,16 @@ class InCallActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= 27) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        } else {
+            @Suppress("DEPRECATION")
+            window.addFlags(
+                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                    WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+            )
+        }
         window.statusBarColor = Color.parseColor("#082917")
         window.navigationBarColor = Color.parseColor("#0E3B21")
 
@@ -104,8 +124,48 @@ class InCallActivity : Activity() {
         }
         root.addView(stateText)
 
+        // Live Gemini AI conversation card (shown while AI is active or counting down)
+        aiPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            background = UiKit.rounded(
+                Color.parseColor("#24FFFFFF"),
+                UiKit.dp(this@InCallActivity, 18).toFloat(),
+                Color.parseColor("#38BBF7D0"),
+                UiKit.dp(this@InCallActivity, 1)
+            )
+            setPadding(
+                UiKit.dp(this@InCallActivity, 16),
+                UiKit.dp(this@InCallActivity, 14),
+                UiKit.dp(this@InCallActivity, 16),
+                UiKit.dp(this@InCallActivity, 14)
+            )
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                setMargins(0, UiKit.dp(this@InCallActivity, 4), 0, UiKit.dp(this@InCallActivity, 16))
+            }
+        }
+        aiPhaseText = TextView(this).apply {
+            text = "🤖 Gemini প্রস্তুত"
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#BBF7D0"))
+            setPadding(0, 0, 0, UiKit.dp(this@InCallActivity, 8))
+        }
+        aiTranscriptText = TextView(this).apply {
+            text = ""
+            textSize = 14f
+            setTextColor(Color.WHITE)
+            setLineSpacing(UiKit.dp(this@InCallActivity, 4).toFloat(), 1f)
+        }
+        aiPanel.addView(aiPhaseText)
+        aiPanel.addView(aiTranscriptText)
+        root.addView(aiPanel)
+
         // DTMF keypad
-        val pad = GridLayout(this).apply {
+        pad = GridLayout(this).apply {
             columnCount = 3
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -162,7 +222,31 @@ class InCallActivity : Activity() {
 
         speakerBtn = pillButton("🔊  স্পিকার: চালু", "#26FFFFFF", "#38FFFFFF") {
             speakerOn = !speakerOn
-            CallEngine.setSpeaker(this, speakerOn)
+            CallEngine.setCallSpeaker(this, CallEngine.currentCall, speakerOn)
+            refresh()
+        }
+        aiAnswerBtn = pillButton("🤖  Gemini দিয়ে উত্তর দিন", "#0D9488", "#0F766E") {
+            val call = CallEngine.currentCall ?: return@pillButton
+            if (!IncomingAiAgent.answerAndStart(this, call)) {
+                Toast.makeText(
+                    this,
+                    "Gemini API key সেভ করা নেই — অ্যাপের 'আরও' ট্যাবে key সেভ করুন",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+            refresh()
+        }
+        aiToggleBtn = pillButton("🤖  Gemini কথোপকথন চালু করুন", "#0D9488", "#0F766E") {
+            val call = CallEngine.currentCall ?: return@pillButton
+            if (IncomingAiAgent.active) {
+                IncomingAiAgent.stop(this, "ব্যবহারকারী নিজে কথা বলছেন")
+            } else if (!IncomingAiAgent.startForCall(this, call)) {
+                Toast.makeText(
+                    this,
+                    "Gemini API key সেভ করা নেই — অ্যাপের 'আরও' ট্যাবে key সেভ করুন",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
             refresh()
         }
         answerBtn = pillButton("📞  কল ধরুন", "#22C55E", "#16A34A") {
@@ -170,6 +254,7 @@ class InCallActivity : Activity() {
         }
         val endBtn = pillButton("✕  কল কাটুন", "#DC2626", "#B91C1C") {
             val call = CallEngine.currentCall
+            IncomingAiAgent.stop(this, "কল কাটা হয়েছে")
             when {
                 call != null && call.state == Call.STATE_RINGING ->
                     try { call.reject(false, null) } catch (e: Exception) { call.disconnect() }
@@ -178,6 +263,8 @@ class InCallActivity : Activity() {
             }
         }
         root.addView(speakerBtn)
+        root.addView(aiToggleBtn)
+        root.addView(aiAnswerBtn)
         root.addView(answerBtn)
         root.addView(endBtn)
         setContentView(root)
@@ -208,6 +295,7 @@ class InCallActivity : Activity() {
     override fun onResume() {
         super.onResume()
         CallEngine.addListener(listener)
+        IncomingAiAgent.addListener(listener)
         handler.post(ticker)
         refresh()
     }
@@ -215,6 +303,7 @@ class InCallActivity : Activity() {
     override fun onPause() {
         super.onPause()
         CallEngine.removeListener(listener)
+        IncomingAiAgent.removeListener(listener)
         handler.removeCallbacks(ticker)
     }
 
@@ -224,22 +313,83 @@ class InCallActivity : Activity() {
             numberText.text = "কল শেষ"
             stateText.text = "সংযোগ বিচ্ছিন্ন"
             answerBtn.visibility = View.GONE
+            aiAnswerBtn.visibility = View.GONE
+            aiToggleBtn.visibility = View.GONE
+            aiPanel.visibility = View.GONE
+            pad.visibility = View.GONE
             handler.postDelayed({ if (!isFinishing) finish() }, 800)
             return
         }
         val num = call.details?.handle?.schemeSpecificPart ?: "অজানা নম্বর"
         numberText.text = num
         val stateBn = when (call.state) {
-            Call.STATE_RINGING -> "ইনকামিং কল আসছে…"
+            Call.STATE_RINGING -> if (IncomingAiAgent.phase == IncomingAiAgent.Phase.AUTO_COUNTDOWN) {
+                IncomingAiAgent.statusBn
+            } else {
+                "ইনকামিং কল আসছে…"
+            }
             Call.STATE_DIALING, Call.STATE_CONNECTING -> "কল যাচ্ছে…"
-            Call.STATE_ACTIVE -> "কথা চলছে" +
-                if (CallEngine.busy) " · ${CallEngine.statusText}" else ""
+            Call.STATE_ACTIVE -> when {
+                IncomingAiAgent.active -> IncomingAiAgent.statusBn.ifBlank { "Gemini কথা বলছে…" }
+                CallEngine.busy -> "কথা চলছে · ${CallEngine.statusText}"
+                else -> "কথা চলছে"
+            }
             Call.STATE_HOLDING -> "হোল্ডে আছে"
             Call.STATE_DISCONNECTED -> "কল শেষ"
             else -> "অবস্থা: ${call.state}"
         }
         stateText.text = stateBn
-        answerBtn.visibility = if (call.state == Call.STATE_RINGING) View.VISIBLE else View.GONE
+
+        val ringing = call.state == Call.STATE_RINGING
+        val activeNonBulk = call.state == Call.STATE_ACTIVE && !CallEngine.isSessionCall(call)
+        val keepAwake = ringing ||
+            IncomingAiAgent.active ||
+            IncomingAiAgent.phase == IncomingAiAgent.Phase.AUTO_COUNTDOWN ||
+            CallEngine.busy
+        if (keepAwake) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        answerBtn.visibility = if (ringing) View.VISIBLE else View.GONE
+        aiAnswerBtn.visibility = if (ringing) View.VISIBLE else View.GONE
+        aiToggleBtn.visibility = if (activeNonBulk) View.VISIBLE else View.GONE
+
+        if (IncomingAiAgent.active) {
+            aiToggleBtn.text = "🙋  AI বন্ধ করে নিজে কথা বলুন"
+            aiToggleBtn.background = UiKit.rippleButton(
+                Color.parseColor("#B45309"),
+                Color.parseColor("#92400E"),
+                UiKit.dp(this, 28).toFloat()
+            )
+            aiPanel.visibility = View.VISIBLE
+            pad.visibility = View.GONE
+            aiPhaseText.text = "🤖 ${IncomingAiAgent.statusBn}"
+            val recent = IncomingAiAgent.transcriptSnapshot().takeLast(4)
+            val lines = recent.map { m ->
+                if (m.role == "model") "Gemini: ${m.text}" else "কলার: ${m.text}"
+            }.toMutableList()
+            if (IncomingAiAgent.partialText.isNotBlank()) {
+                lines.add("শুনছি: ${IncomingAiAgent.partialText}…")
+            }
+            aiTranscriptText.text = lines.joinToString("\n\n").ifBlank { "কথোপকথন শুরু হচ্ছে…" }
+        } else {
+            aiToggleBtn.text = "🤖  Gemini কথোপকথন চালু করুন"
+            aiToggleBtn.background = UiKit.rippleButton(
+                Color.parseColor("#0D9488"),
+                Color.parseColor("#0F766E"),
+                UiKit.dp(this, 28).toFloat()
+            )
+            aiPanel.visibility = if (IncomingAiAgent.phase == IncomingAiAgent.Phase.AUTO_COUNTDOWN) {
+                aiPhaseText.text = "🤖 ${IncomingAiAgent.statusBn}"
+                aiTranscriptText.text = "চাইলে 'কল ধরুন' চেপে আপনি নিজেই কথা বলতে পারেন।"
+                View.VISIBLE
+            } else {
+                View.GONE
+            }
+            pad.visibility = View.VISIBLE
+        }
+
         val am = getSystemService(AudioManager::class.java)
         @Suppress("DEPRECATION")
         val spk = speakerOn || (am?.isSpeakerphoneOn == true)

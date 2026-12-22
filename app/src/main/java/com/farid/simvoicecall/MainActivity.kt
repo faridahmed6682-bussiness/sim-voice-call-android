@@ -97,6 +97,11 @@ class MainActivity : Activity() {
     private lateinit var geminiTopicField: EditText
     private lateinit var geminiTextModelSpinner: Spinner
     private lateinit var geminiTtsModelSpinner: Spinner
+    private lateinit var aiGreetingField: EditText
+    private lateinit var aiPromptField: EditText
+    private lateinit var aiDelayField: EditText
+    private lateinit var aiMaxTurnsField: EditText
+    private lateinit var aiLogsBox: LinearLayout
     private var geminiTextModels: List<String> = GeminiClient.FALLBACK_TEXT_MODELS
     private var geminiTtsModels: List<String> = GeminiClient.FALLBACK_TTS_MODELS
     private var simHandles: List<Pair<android.telecom.PhoneAccountHandle, String>> = emptyList()
@@ -106,6 +111,7 @@ class MainActivity : Activity() {
     private var recordingStartedAt = 0L
 
     private val logListener: () -> Unit = { handler.post { refreshLog(); refreshProgress() } }
+    private val aiLogListener: () -> Unit = { handler.post { refreshAiCallLogs() } }
     private val ticker = object : Runnable {
         override fun run() {
             refreshStatus(); refreshProgress()
@@ -117,6 +123,7 @@ class MainActivity : Activity() {
         private const val REQ_PERMS = 101
         private const val REQ_RECORD_AUDIO = 102
         private const val REQ_DIALER_ROLE = 103
+        private const val REQ_AI_RECORD_AUDIO = 104
         private const val REQ_IMPORT_FILE = 201
         private const val REQ_IMPORT_AUDIO = 202
         private const val REQ_EXPORT_CSV = 203
@@ -877,6 +884,88 @@ class MainActivity : Activity() {
         btn(gActRow, "লেখা সুন্দর করুন", UiKit.BtnStyle.TONAL, weight = 1f) { geminiScript(improve = true) }
         btn(geminiCard, "✨ Gemini TTS ভয়েস বানিয়ে সেভ", UiKit.BtnStyle.PRIMARY) { geminiTts() }
 
+        val aiIncomingCard = card(
+            tabMore,
+            "ইনকামিং কল AI অ্যাসিস্ট্যান্ট (Gemini)",
+            "কেউ কল করলে Gemini নিজে বাংলায় কথা বলবে ও সারাংশ রাখবে। (স্পিকার→মাইক ব্রিজ; ডিফল্ট ডায়ালার ও মাইক অনুমতি লাগবে।)"
+        )
+        check(aiIncomingCard, "ইনকামিং কলে Gemini অ্যাসিস্ট্যান্ট চালু", Prefs.AI_INCOMING_ENABLED, false) { on ->
+            if (on) {
+                if (!SecureStore.hasGeminiKey(this)) {
+                    toast("আগে উপরের Gemini কার্ডে API key সেভ করুন")
+                }
+                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_AI_RECORD_AUDIO)
+                }
+            }
+        }
+        check(aiIncomingCard, "অটো-রিসিভ (অপেক্ষার পর AI নিজেই কল ধরবে)", Prefs.AI_AUTO_ANSWER, false)
+        check(aiIncomingCard, "স্বয়ংক্রিয়ভাবে স্পিকার চালু রাখুন", Prefs.AI_AUTO_SPEAKER, true)
+        val aiNumRow = UiKit.buttonRow(this, aiIncomingCard)
+        aiDelayField = field(
+            aiNumRow, "অটো-রিসিভ (সে.)",
+            Prefs.getInt(this, Prefs.AI_AUTO_ANSWER_DELAY_SEC, 3).toString(), weight = 1f
+        ).apply { inputType = InputType.TYPE_CLASS_NUMBER }
+        aiMaxTurnsField = field(
+            aiNumRow, "সর্বোচ্চ কথা (টার্ন)",
+            Prefs.getInt(this, Prefs.AI_MAX_TURNS, 8).toString(), weight = 1f
+        ).apply { inputType = InputType.TYPE_CLASS_NUMBER }
+        val aiVoiceModes = listOf("দ্রুত ফোনের বাংলা TTS (প্রস্তাবিত)", "Gemini AI ভয়েস (ফলাফল ধীর হতে পারে)")
+        label(aiIncomingCard, "AI উত্তর দেওয়ার কণ্ঠ:", 13f, UiKit.TEXT_MUTED)
+        spinner(
+            aiIncomingCard, aiVoiceModes,
+            if (Prefs.getString(this, Prefs.AI_VOICE_MODE, "DEVICE_TTS") == "GEMINI_TTS") 1 else 0
+        ) { pos ->
+            Prefs.putString(this, Prefs.AI_VOICE_MODE, if (pos == 1) "GEMINI_TTS" else "DEVICE_TTS")
+        }
+        label(aiIncomingCard, "কল ধরেই যে স্বাগত কথা বলবে:", 13f, UiKit.TEXT_MUTED)
+        aiGreetingField = field(
+            aiIncomingCard, "স্বাগত বক্তব্য",
+            Prefs.getString(this, Prefs.AI_GREETING, GeminiClient.DEFAULT_INCOMING_GREETING),
+            multiline = true
+        )
+        label(aiIncomingCard, "Gemini-এর ভূমিকা ও নির্দেশনা:", 13f, UiKit.TEXT_MUTED)
+        aiPromptField = field(
+            aiIncomingCard, "যেমন: তুমি আমার দোকানের সহকারী...",
+            Prefs.getString(this, Prefs.AI_SYSTEM_PROMPT, GeminiClient.DEFAULT_INCOMING_SYSTEM_PROMPT),
+            multiline = true
+        )
+        val aiBtnRow = UiKit.buttonRow(this, aiIncomingCard)
+        btn(aiBtnRow, "সেটিংস সেভ", UiKit.BtnStyle.PRIMARY, weight = 1f) {
+            val dSec = aiDelayField.text.toString().toIntOrNull()?.coerceIn(1, 20) ?: 3
+            val mTurns = aiMaxTurnsField.text.toString().toIntOrNull()?.coerceIn(2, 20) ?: 8
+            Prefs.putInt(this, Prefs.AI_AUTO_ANSWER_DELAY_SEC, dSec)
+            Prefs.putInt(this, Prefs.AI_MAX_TURNS, mTurns)
+            Prefs.putString(this, Prefs.AI_GREETING,
+                aiGreetingField.text.toString().trim().ifBlank { GeminiClient.DEFAULT_INCOMING_GREETING })
+            Prefs.putString(this, Prefs.AI_SYSTEM_PROMPT,
+                aiPromptField.text.toString().trim().ifBlank { GeminiClient.DEFAULT_INCOMING_SYSTEM_PROMPT })
+            aiDelayField.setText(dSec.toString())
+            aiMaxTurnsField.setText(mTurns.toString())
+            toast("ইনকামিং AI সেটিংস সেভ হয়েছে")
+            AppLog.add(this, "ইনকামিং AI সেটিংস সেভ: অটো-রিসিভ ${dSec}সে., সর্বোচ্চ ${mTurns} টার্ন")
+        }
+        btn(aiBtnRow, "মাইক অনুমতি", UiKit.BtnStyle.OUTLINE, weight = 1f) {
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                toast("মাইক অনুমতি ইতিমধ্যেই দেওয়া আছে ✓")
+            } else {
+                requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_AI_RECORD_AUDIO)
+            }
+        }
+        UiKit.divider(this, aiIncomingCard)
+        val aiLogHead = UiKit.buttonRow(this, aiIncomingCard)
+        label(aiLogHead, "সাম্প্রতিক AI কল সারাংশ:", 14f, UiKit.BRAND).apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        btn(aiLogHead, "মুছুন", UiKit.BtnStyle.DANGER_SOFT) {
+            AiCallLogStore.clear(this)
+            refreshAiCallLogs()
+            toast("AI কল সারাংশ মুছে ফেলা হয়েছে")
+        }
+        aiLogsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        aiIncomingCard.addView(aiLogsBox)
+
         val dncCard = card(
             tabMore,
             "Do Not Call (ব্লক লিস্ট) ও SMS",
@@ -973,6 +1062,7 @@ class MainActivity : Activity() {
         refreshStatus()
         refreshProgress()
         refreshLog()
+        refreshAiCallLogs()
         FollowUpScheduler.scheduleNext(this)
     }
 
@@ -1003,8 +1093,10 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         AppLog.addListener(logListener)
+        IncomingAiAgent.addListener(aiLogListener)
         handler.post(ticker)
         refreshRecordings()
+        refreshAiCallLogs()
         refreshSimList()
         if (!updateCheckedThisOpen) {
             updateCheckedThisOpen = true
@@ -1015,6 +1107,7 @@ class MainActivity : Activity() {
     override fun onPause() {
         super.onPause()
         AppLog.removeListener(logListener)
+        IncomingAiAgent.removeListener(aiLogListener)
         handler.removeCallbacks(ticker)
         Prefs.putString(this, Prefs.TEMPLATE, templateField.text.toString())
     }
@@ -2041,6 +2134,60 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun refreshAiCallLogs() {
+        if (!::aiLogsBox.isInitialized) return
+        aiLogsBox.removeAllViews()
+        val logs = AiCallLogStore.list(this)
+        if (logs.isEmpty()) {
+            label(aiLogsBox, "এখনো কোনো ইনকামিং AI কলের সারাংশ নেই।", 13f, UiKit.TEXT_MUTED)
+            return
+        }
+        val fmt = SimpleDateFormat("dd MMM, hh:mm a", Locale.getDefault())
+        logs.take(10).forEach { rec ->
+            val item = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = UiKit.rounded(UiKit.SURFACE_SUBTLE, dp(12).toFloat(), UiKit.BORDER, dp(1))
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { setMargins(0, dp(4), 0, dp(4)) }
+                setOnClickListener {
+                    val full = rec.transcript.joinToString("\n\n") { m ->
+                        val who = if (m.role == "model") "🤖 Gemini" else "📞 কলার"
+                        "$who: ${m.text}"
+                    }.ifBlank { rec.summary }
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle("${rec.callerNumber} (${rec.turns}টি কথা)")
+                        .setMessage(full)
+                        .setPositiveButton("ঠিক আছে", null)
+                        .show()
+                }
+            }
+            val whenStr = if (rec.startedAtMs > 0L) fmt.format(Date(rec.startedAtMs)) else ""
+            item.addView(TextView(this).apply {
+                text = "${rec.callerNumber}  ·  ${rec.turns}টি কথা  ·  ${rec.durationSec}সে."
+                textSize = 14f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(UiKit.BRAND)
+            })
+            if (whenStr.isNotEmpty()) {
+                item.addView(TextView(this).apply {
+                    text = whenStr
+                    textSize = 12f
+                    setTextColor(UiKit.TEXT_MUTED)
+                })
+            }
+            item.addView(TextView(this).apply {
+                text = rec.summary
+                textSize = 13f
+                setTextColor(UiKit.TEXT_SECONDARY)
+                setPadding(0, dp(4), 0, 0)
+            })
+            aiLogsBox.addView(item)
+        }
+    }
+
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>,
                                             grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
@@ -2049,6 +2196,12 @@ class MainActivity : Activity() {
         if (requestCode == REQ_RECORD_AUDIO &&
             grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
             startRecording()
+        } else if (requestCode == REQ_AI_RECORD_AUDIO) {
+            if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+                toast("মাইক অনুমতি পাওয়া গেছে — এখন Gemini কলারের কথা শুনতে পারবে ✓")
+            } else {
+                toast("মাইক অনুমতি না দিলে Gemini কলারের কথা শুনতে পারবে না")
+            }
         }
     }
 }

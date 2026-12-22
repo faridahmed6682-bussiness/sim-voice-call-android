@@ -357,7 +357,16 @@ object CallEngine {
                 appCtx?.let { onAnswered(it) }
             }
         } else if (isIncoming(call)) {
-            appCtx?.let { AppLog.add(it, "Incoming কল — bulk session থেকে আলাদা, ভয়েস বাজবে না") }
+            appCtx?.let { ctx ->
+                AppLog.add(ctx, "Incoming কল — bulk session থেকে আলাদা")
+                IncomingAiAgent.onIncomingCallAdded(ctx, call)
+            } ?: run {
+                // প্রথম কল অ্যাপ খোলার আগেই এলে InCallService context ব্যবহার করি
+                inCallService?.let { svc ->
+                    appCtx = svc.applicationContext
+                    IncomingAiAgent.onIncomingCallAdded(svc.applicationContext, call)
+                }
+            }
         }
         notifyListeners()
     }
@@ -367,6 +376,7 @@ object CallEngine {
             try { call.unregisterCallback(it) } catch (e: Exception) {}
         }
         calls.remove(call)
+        IncomingAiAgent.onCallDetached(call)
         if (boundCall === call) {
             // DISCONNECTED ইভেন্ট আগেই finish করেছে সাধারণত; না হলে এখানে শেষ করি
             if (!finished && busy) {
@@ -384,6 +394,7 @@ object CallEngine {
 
     private fun onCallState(call: Call, state: Int) {
         notifyListeners()
+        IncomingAiAgent.onCallStateChanged(call, state)
         if (call !== boundCall) return  // অন্য/incoming কল session-কে ছোঁবে না
         val ctx = appCtx ?: return
         when (state) {
@@ -560,6 +571,31 @@ object CallEngine {
         } else {
             @Suppress("DEPRECATION")
             try { am?.isSpeakerphoneOn = false } catch (e: Exception) {}
+        }
+    }
+
+    /** নির্দিষ্ট কলের (যেমন ইনকামিং AI কল) জন্য স্পিকার চালু/বন্ধ করে। */
+    fun setCallSpeaker(ctx: Context, call: Call?, on: Boolean) {
+        if (!on) { setSpeaker(ctx, false); return }
+        try { inCallService?.setMuted(false) } catch (e: Exception) {}
+        val am = ctx.getSystemService(AudioManager::class.java)
+        try { am?.isMicrophoneMute = false } catch (e: Exception) {}
+        val svc = inCallService
+        if (Build.VERSION.SDK_INT >= 34 && call != null && svc != null) {
+            requestSpeakerEndpoint(call, svc)
+        } else if (svc != null) {
+            @Suppress("DEPRECATION")
+            try { svc.setAudioRoute(CallAudioState.ROUTE_SPEAKER) } catch (e: Exception) {}
+        }
+        if (Build.VERSION.SDK_INT >= 31 && am != null) {
+            try {
+                val speaker = am.availableCommunicationDevices
+                    .firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                if (speaker != null) am.setCommunicationDevice(speaker)
+            } catch (e: Exception) {}
+        } else {
+            @Suppress("DEPRECATION")
+            try { am?.isSpeakerphoneOn = true } catch (e: Exception) {}
         }
     }
 

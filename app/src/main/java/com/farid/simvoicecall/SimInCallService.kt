@@ -82,6 +82,33 @@ class SimInCallService : InCallService() {
         try { nm.notify(NOTIF_ID, builder.build()) } catch (e: Exception) {}
     }
 
+    /** লক স্ক্রিন ও নোটিফিকেশনে Gemini AI কলের লাইভ অবস্থা দেখায়। */
+    fun updateAiNotification(number: String, statusText: String) {
+        val nm = getSystemService(NotificationManager::class.java) ?: return
+        val intent = Intent(this, InCallActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        }
+        val pending = PendingIntent.getActivity(
+            this, 0, intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL, "কল", NotificationManager.IMPORTANCE_HIGH)
+        )
+        val person = Person.Builder().setName(number).setImportant(true).build()
+        val builder = Notification.Builder(this, CHANNEL)
+            .setSmallIcon(android.R.drawable.sym_call_outgoing)
+            .setContentTitle("Gemini AI · $statusText")
+            .setContentText(number)
+            .setCategory(Notification.CATEGORY_CALL)
+            .setOngoing(true)
+            .setContentIntent(pending)
+        if (Build.VERSION.SDK_INT >= 31) {
+            builder.setStyle(Notification.CallStyle.forOngoingCall(person, pending))
+        }
+        try { nm.notify(NOTIF_ID, builder.build()) } catch (e: Exception) {}
+    }
+
     companion object {
         private const val CHANNEL = "calls"
         private const val NOTIF_ID = 2001

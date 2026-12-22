@@ -1,0 +1,125 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- SIM কল করতে -->
+    <uses-permission android:name="android.permission.CALL_PHONE" />
+    <!-- কলের অবস্থা (বাজছে/ধরেছে/কেটেছে) বুঝতে, ডিফল্ট ডায়ালার না হলেও -->
+    <uses-permission android:name="android.permission.READ_PHONE_STATE" />
+    <!-- সার্ভার থেকে অর্ডার আনতে (অটো মোড) -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- চলমান কাজের নোটিফিকেশন (STOP বাটনসহ) -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- ইনকামিং কলে পুরো স্ক্রিন দেখাতে (ডিফল্ট ডায়ালার হিসেবে) -->
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <!-- ব্যাকগ্রাউন্ডে একটার পর একটা কল চালাতে -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_PHONE_CALL" />
+    <!-- phoneCall FGS-এর fallback শর্ত (ডিফল্ট ডায়ালার না হলেও সার্ভিস চলবে) -->
+    <uses-permission android:name="android.permission.MANAGE_OWN_CALLS" />
+    <!-- শুধু নিজের ভয়েস রেকর্ড করার সময়; কলের কথা রেকর্ড করা হয় না -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- ঐচ্ছিক: লম্বা কিউ চলার সময় ফোন জাগিয়ে রাখা -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Samsung-এর ব্যাটারি-স্লিপ থেকে বাঁচতে ব্যবহারকারী চাইলে -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- ডিফল্ট ডায়ালার না হলে মেসেজ শেষে কল কাটতে (TelecomManager.endCall) -->
+    <uses-permission android:name="android.permission.ANSWER_PHONE_CALLS" />
+    <!-- ফোন রিস্টার্টের পর ফলো-আপ অ্যালার্ম আবার বসাতে -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- ফলো-আপ কল ঠিক সময়ে (ব্যবহারকারী সেটিংসে অনুমতি দিলে exact, নইলে আনুমানিক) -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <!-- অটো আপডেট: নতুন APK ডাউনলোডের পর installer খুলতে (ব্যবহারকারী Install চাপবেন) -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
+    <uses-feature android:name="android.hardware.telephony" android:required="false" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
+
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+    </queries>
+
+    <application
+        android:label="SIM Voice Call"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher"
+        android:theme="@style/Theme.SimVoiceCall"
+        android:usesCleartextTraffic="false"
+        android:allowBackup="false"
+        android:supportsRtl="true">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- ডিফল্ট ডায়ালার (ROLE_DIALER) পাওয়ার শর্ত: ACTION_DIAL ধরতে হবে -->
+            <intent-filter>
+                <action android:name="android.intent.action.DIAL" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.DIAL" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="tel" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="tel" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".InCallActivity"
+            android:exported="false"
+            android:launchMode="singleInstance"
+            android:excludeFromRecents="true"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+
+        <!-- ডিফল্ট ডায়ালারের কল সার্ভিস: উত্তর ধরা (STATE_ACTIVE) এখান থেকে জানা যায় -->
+        <service
+            android:name=".SimInCallService"
+            android:exported="true"
+            android:permission="android.permission.BIND_INCALL_SERVICE">
+            <meta-data android:name="android.telecom.IN_CALL_SERVICE_UI" android:value="true" />
+            <meta-data android:name="android.telecom.IN_CALL_SERVICE_RINGING" android:value="true" />
+            <meta-data android:name="android.telecom.IN_CALL_SERVICE_CAR_MODE_UI" android:value="false" />
+            <intent-filter>
+                <action android:name="android.telecom.InCallService" />
+            </intent-filter>
+        </service>
+
+        <service
+            android:name=".AutoCallService"
+            android:exported="false"
+            android:foregroundServiceType="phoneCall" />
+
+        <receiver
+            android:name=".BootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name=".FollowUpReceiver"
+            android:exported="false" />
+
+        <!-- রেজাল্ট CSV শেয়ার করার জন্য (নিজের ছোট provider, AndroidX ছাড়া) -->
+        <provider
+            android:name=".ShareProvider"
+            android:authorities="com.farid.simvoicecall.share"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+    </application>
+</manifest>

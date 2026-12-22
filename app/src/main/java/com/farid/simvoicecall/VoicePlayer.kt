@@ -1,0 +1,340 @@
+package com.farid.simvoicecall
+
+import android.content.Context
+import android.media.AudioAttributes
+import android.media.MediaMetadataRetriever
+import android.media.MediaPlayer
+import android.media.audiofx.LoudnessEnhancer
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import java.io.File
+import java.util.Locale
+
+sealed class VoiceSource {
+    data class Tts(val text: String) : VoiceSource()
+    data class Rec(val file: File, val label: String) : VoiceSource()
+}
+
+/**
+ * ভয়েস বাজানো: বাংলা TTS অথবা রেকর্ড করা অডিও।
+ * Android সেলুলার কলের ভিতরে সরাসরি অডিও ঢোকাতে দেয় না — লাউডস্পিকার থেকে
+ * বাজিয়ে মাইক দিয়ে শোনানোই (acoustic speaker→mic) একমাত্র পথ।
+ * তাই USAGE_MEDIA + স্পিকার রুট + মিডিয়া ভলিউম বাড়ানো।
+ */
+object VoicePlayer {
+    private var tts: TextToSpeech? = null
+    private var ttsReady = false
+    private var banglaOk = false
+    private var player: MediaPlayer? = null
+    private var enhancer: LoudnessEnhancer? = null
+    private val handler = Handler(Looper.getMainLooper())
+
+    private var remainingRepeats = 0
+    private var onDone: (() -> Unit)? = null
+    private var onError: ((String) -> Unit)? = null
+    private var currentSource: VoiceSource? = null
+    private var boostOn = false
+    @Volatile var playing = false
+        private set
+    /** কল চলাকালীন ভয়েস বাজছে কিনা — preview তখন বন্ধ থাকবে। */
+    @Volatile var callPlaying = false
+        private set
+    private var watchdog: Runnable? = null
+
+    private var lastCtx: Context? = null
+
+    fun initTts(ctx: Context, ready: (Boolean) -> Unit = {}) {
+        lastCtx = ctx.applicationContext
+        if (tts != null) { ready(banglaOk); return }
+        tts = TextToSpeech(ctx.applicationContext) { status ->
+            if (status == TextToSpeech.SUCCESS) {
+                ttsReady = true
+                banglaOk = setBangla()
+            }
+            handler.post { ready(banglaOk) }
+        }
+        tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(utteranceId: String?) {}
+            override fun onDone(utteranceId: String?) {
+                handler.post {
+                    if (utteranceId?.startsWith("synth_") == true) {
+                        val cb = synthCallback; synthCallback = null
+                        cb?.invoke(true, "AI ভয়েস সেভ হয়েছে")
+                    } else nextRepeat()
+                }
+            }
+            @Deprecated("deprecated")
+            override fun onError(utteranceId: String?) {
+                handler.post {
+                    if (utteranceId?.startsWith("synth_") == true) {
+                        val cb = synthCallback; synthCallback = null
+                        cb?.invoke(false, "AI ভয়েস বানাতে সমস্যা হয়েছে")
+                    } else fail("TTS বাজাতে সমস্যা হয়েছে")
+                }
+            }
+            override fun onError(utteranceId: String?, errorCode: Int) {
+                handler.post {
+                    if (utteranceId?.startsWith("synth_") == true) {
+                        val cb = synthCallback; synthCallback = null
+                        cb?.invoke(false, "AI ভয়েস বানাতে সমস্যা হয়েছে (কোড $errorCode)")
+                    } else fail("TTS বাজাতে সমস্যা হয়েছে (কোড $errorCode)")
+                }
+            }
+        })
+    }
+
+    private fun setBangla(): Boolean {
+        val t = tts ?: return false
+        for (loc in listOf(Locale("bn", "BD"), Locale("bn"), Locale("bn", "IN"))) {
+            val r = t.setLanguage(loc)
+            if (r != TextToSpeech.LANG_MISSING_DATA && r != TextToSpeech.LANG_NOT_SUPPORTED) {
+                return true
+            }
+        }
+        return false
+    }
+
+    fun isBanglaReady(): Boolean = ttsReady && banglaOk
+    fun isReady(): Boolean = ttsReady
+
+    // ------------------------------------------------ TTS স্টুডিও
+
+    data class VoiceInfo(val name: String, val lang: String, val gender: String,
+                         val quality: Int, val network: Boolean)
+
+    /** ফোনের TTS ইঞ্জিনে থাকা ভয়েসের তালিকা (ইঞ্জিনভেদে বদলায়)। */
+    fun listVoices(): List<VoiceInfo> {
+        val t = tts ?: return emptyList()
+        return try {
+            (t.voices ?: emptySet()).map { v ->
+                val features = v.features ?: emptySet()
+                val gender = when {
+                    features.any { it.contains("female", true) } -> "মহিলা"
+                    features.any { it.contains("male", true) } -> "পুরুষ"
+                    v.name.contains("female", true) -> "মহিলা"
+                    v.name.contains("male", true) -> "পুরুষ"
+                    else -> "জানা নেই"
+                }
+                VoiceInfo(
+                    name = v.name,
+                    lang = v.locale?.toLanguageTag() ?: "?",
+                    gender = gender,
+                    quality = v.quality,
+                    network = v.isNetworkConnectionRequired
+                )
+            }.sortedWith(compareBy({ !it.lang.startsWith("bn") }, { it.lang }, { it.name }))
+        } catch (e: Exception) { emptyList() }
+    }
+
+    /** বাছা ভয়েস + গতি + পিচ প্রয়োগ করে। voiceName খালি হলে বাংলা ডিফল্ট। */
+    fun applyVoiceSettings(ctx: Context) {
+        val t = tts ?: return
+        val voiceName = Prefs.getString(ctx, Prefs.TTS_VOICE, "")
+        if (voiceName.isNotEmpty()) {
+            try {
+                val v = (t.voices ?: emptySet()).firstOrNull { it.name == voiceName }
+                if (v != null) t.voice = v else setBangla()
+            } catch (e: Exception) { setBangla() }
+        } else setBangla()
+        t.setSpeechRate(Prefs.getInt(ctx, Prefs.TTS_SPEED, 95) / 100f)
+        t.setPitch(Prefs.getInt(ctx, Prefs.TTS_PITCH, 100) / 100f)
+    }
+
+    private var synthCallback: ((Boolean, String) -> Unit)? = null
+
+    /** লেখা থেকে AI ভয়েস ফাইল (WAV) বানিয়ে সেভ করে। */
+    fun synthesizeToFile(ctx: Context, text: String, outFile: File,
+                         done: (Boolean, String) -> Unit) {
+        if (callPlaying || CallEngine.busy) {
+            done(false, "কল চলছে — কল শেষ হলে AI ভয়েস বানান")
+            return
+        }
+        if (text.length > 600) {
+            done(false, "লেখা বেশি লম্বা (সর্বোচ্চ ৬০০ অক্ষর) — ছোট করে লিখুন")
+            return
+        }
+        val run = {
+            val t = tts
+            if (t == null || !ttsReady) {
+                done(false, "TTS তৈরি নয় — একটু পরে আবার চেষ্টা করুন")
+            } else {
+                applyVoiceSettings(ctx)
+                synthCallback = done
+                val params = Bundle().apply {
+                    putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
+                }
+                val r = t.synthesizeToFile(text, params, outFile, "synth_${System.nanoTime()}")
+                if (r == TextToSpeech.ERROR) {
+                    synthCallback = null
+                    done(false, "AI ভয়েস বানানো শুরু করা যায়নি")
+                }
+            }
+        }
+        if (tts == null) initTts(ctx) { handler.post { run() } } else run()
+    }
+
+    fun engineName(): String = try { tts?.defaultEngine ?: "" } catch (e: Exception) { "" }
+
+    fun durationMs(source: VoiceSource): Long = when (source) {
+        is VoiceSource.Tts -> (source.text.length * 90L).coerceIn(4_000, 60_000)
+        is VoiceSource.Rec -> try {
+            val r = MediaMetadataRetriever()
+            r.setDataSource(source.file.absolutePath)
+            val d = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.toLongOrNull() ?: 15_000L
+            r.release()
+            d.coerceAtMost(60_000L)
+        } catch (e: Exception) { 15_000L }
+    }
+
+    /** Preview: কল চললে বাজবে না, কল ভয়েসকে মারবে না। */
+    fun playPreview(ctx: Context, source: VoiceSource, boost: Boolean,
+                    done: () -> Unit, error: (String) -> Unit) {
+        if (callPlaying || CallEngine.busy) {
+            error("কল চলছে — preview এখন বাজানো যাবে না")
+            return
+        }
+        playInternal(ctx, source, 1, boost, done, error, isCall = false)
+    }
+
+    /** repeat বার বাজায় (১ বা ২), শেষে onDone। এটি কল ভয়েস। */
+    fun play(ctx: Context, source: VoiceSource, repeat: Int, boost: Boolean,
+             done: () -> Unit, error: (String) -> Unit) {
+        playInternal(ctx, source, repeat, boost, done, error, isCall = true)
+    }
+
+    private fun playInternal(ctx: Context, source: VoiceSource, repeat: Int, boost: Boolean,
+             done: () -> Unit, error: (String) -> Unit, isCall: Boolean) {
+        stopInternal()
+        callPlaying = isCall
+        // Watchdog: একবার বাজানো সর্বোচ্চ ৬৫ সেকেন্ড (লম্বা অডিওতে মিনিট বাঁচাতে)
+        watchdog = Runnable {
+            if (playing) {
+                val d = onDone
+                stopInternal()
+                d?.invoke()
+            }
+        }.also { handler.postDelayed(it, 65_000L * repeat.coerceIn(1, 2)) }
+        currentSource = source
+        remainingRepeats = repeat.coerceIn(1, 3)
+        boostOn = boost
+        onDone = done
+        onError = error
+        playing = true
+        when (source) {
+            is VoiceSource.Tts -> {
+                if (tts == null) {
+                    initTts(ctx) { ok ->
+                        if (ok) speakOnce(source.text)
+                        else fail("ফোনে বাংলা TTS ভয়েস পাওয়া যায়নি। সেটিংস → ভাষা → টেক্সট-টু-স্পিচে বাংলা নামান, অথবা রেকর্ড করা ভয়েস ব্যবহার করুন।")
+                    }
+                } else if (!ttsReady || !banglaOk) {
+                    // init শেষ হওয়ার আগেই কল ধরতে পারে — একটু অপেক্ষা করে আবার দেখি
+                    handler.postDelayed({
+                        if (isBanglaReady()) speakOnce(source.text)
+                        else fail("বাংলা TTS তৈরি নয়। অ্যাপ খুলে 'ভয়েস টেস্ট' বাটনে আগে শুনে নিন।")
+                    }, 1500)
+                } else speakOnce(source.text)
+            }
+            is VoiceSource.Rec -> playFileOnce(source.file)
+        }
+    }
+
+    private fun speakOnce(text: String) {
+        val t = tts ?: return fail("TTS চালু হয়নি")
+        lastCtx?.let { applyVoiceSettings(it) } ?: setBangla()
+        t.setAudioAttributes(
+            AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build()
+        )
+        val params = Bundle().apply { putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f) }
+        val r = t.speak(text, TextToSpeech.QUEUE_FLUSH, params, "simvc_${System.nanoTime()}")
+        if (r == TextToSpeech.ERROR) fail("TTS বাজানো শুরু করা যায়নি")
+    }
+
+    private fun playFileOnce(file: File) {
+        try {
+            val mp = MediaPlayer()
+            player = mp
+            mp.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+            )
+            mp.setDataSource(file.absolutePath)
+            mp.setVolume(1.0f, 1.0f)
+            mp.setOnPreparedListener { p ->
+                if (boostOn) {
+                    try {
+                        enhancer = LoudnessEnhancer(p.audioSessionId).apply {
+                            setTargetGain(700) // +7dB
+                            enabled = true
+                        }
+                    } catch (e: Exception) { /* বুস্ট না হলেও চলবে */ }
+                }
+                p.start()
+            }
+            mp.setOnCompletionListener { handler.post { nextRepeat() } }
+            mp.setOnErrorListener { _, what, extra ->
+                handler.post { fail("রেকর্ডিং বাজাতে সমস্যা (কোড $what/$extra)") }
+                true
+            }
+            mp.prepareAsync()
+        } catch (e: Exception) {
+            fail("রেকর্ডিং ফাইল খোলা যায়নি: ${e.message}")
+        }
+    }
+
+    private fun nextRepeat() {
+        if (!playing) return
+        remainingRepeats--
+        if (remainingRepeats <= 0) {
+            val d = onDone
+            stopInternal()
+            d?.invoke()
+            return
+        }
+        when (val s = currentSource) {
+            is VoiceSource.Tts -> handler.postDelayed({ if (playing) speakOnce(s.text) }, 700)
+            is VoiceSource.Rec -> {
+                releasePlayer()
+                handler.postDelayed({ if (playing) playFileOnce(s.file) }, 700)
+            }
+            null -> {}
+        }
+    }
+
+    private fun fail(msg: String) {
+        val e = onError
+        stopInternal()
+        e?.invoke(msg)
+    }
+
+    private fun releasePlayer() {
+        try { enhancer?.release() } catch (e: Exception) {}
+        enhancer = null
+        try { player?.release() } catch (e: Exception) {}
+        player = null
+    }
+
+    private fun stopInternal() {
+        watchdog?.let { handler.removeCallbacks(it) }
+        watchdog = null
+        callPlaying = false
+        playing = false
+        remainingRepeats = 0
+        onDone = null
+        onError = null
+        currentSource = null
+        try { tts?.stop() } catch (e: Exception) {}
+        releasePlayer()
+    }
+
+    fun stop() = stopInternal()
+}

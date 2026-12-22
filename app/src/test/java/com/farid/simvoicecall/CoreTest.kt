@@ -1,0 +1,190 @@
+package com.farid.simvoicecall
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class CoreTest {
+    @Test fun phoneValidForms() {
+        assertEquals("+8801712345678", (BdPhone.validate("01712345678") as PhoneResult.Ok).e164)
+        assertEquals("+8801712345678", (BdPhone.validate("+8801712345678") as PhoneResult.Ok).e164)
+        assertEquals("+8801712345678", (BdPhone.validate("880 1712-345678") as PhoneResult.Ok).e164)
+        assertEquals("+8801912345678", (BdPhone.validate("01912345678") as PhoneResult.Ok).e164)
+    }
+
+    @Test fun phoneRejects() {
+        for (bad in listOf("", "12345", "09612345678", "+14155552671", "021234567",
+            "01212345678", "0171234567", "017123456789", "abcdefghijk", "+8801212345678")) {
+            assertTrue("should reject $bad", BdPhone.validate(bad) is PhoneResult.Bad)
+        }
+    }
+
+    @Test fun scriptRender() {
+        val s = Scripts.render("আসসালামু আলাইকুম {name}। মোট {total} টাকা।", name = "রহিম", total = 550.0)
+        assertEquals("আসসালামু আলাইকুম রহিম। মোট ৫৫০ টাকা।", s)
+        val noName = Scripts.render(Scripts.DEFAULT_TEMPLATE)
+        assertTrue(noName.startsWith("আসসালামু আলাইকুম।"))
+        val order = Scripts.orderScript("করিম", "জিলেট গার্ড ১ ডজন", 240.0)
+        assertTrue(order.contains("করিম") && order.contains("২৪০"))
+    }
+
+    @Test fun importMixed() {
+        val text = """
+            name,number
+            রহিম,01712345678
+            01812345678,করিম
+            01912345678 01612345678
+            01712345678
+            12345
+            জামাল 01512345678
+            +8801712345678
+        """.trimIndent()
+        val r = Importer.parse(text)
+        assertEquals(5, r.entries.size)
+        assertEquals("রহিম", r.entries[0].name)
+        assertEquals("+8801712345678", r.entries[0].phone)
+        assertEquals("করিম", r.entries[1].name)
+        assertEquals(2, r.duplicates)
+        assertEquals(1, r.invalid.size)
+    }
+
+    @Test fun importExistingDedupeAndCsvNumbersOnly() {
+        val r = Importer.parse("01712345678,01812345678", existing = setOf("+8801712345678"))
+        assertEquals(1, r.entries.size)
+        assertEquals(1, r.duplicates)
+    }
+
+    @Test fun jsonRoundTripQueue() {
+        val e = QueueEntry("রহিম \"ভাই\"", "+8801712345678", EntryStatus.ANSWERED, 2, 123456789L, "টাইমার মোড")
+        val json = MiniJson.stringify(listOf(e.toMap()))
+        val back = (MiniJson.parse(json) as List<*>).map { QueueEntry.fromMap(it as Map<*, *>) }
+        assertEquals(e.name, back[0]!!.name)
+        assertEquals(EntryStatus.ANSWERED, back[0]!!.status)
+        assertEquals(2, back[0]!!.attempts)
+        // CALLING অবস্থায় অ্যাপ বন্ধ হলে আবার PENDING হবে
+        val calling = QueueEntry("", "+8801812345678", EntryStatus.CALLING)
+        val restored = QueueEntry.fromMap(
+            (MiniJson.parse(MiniJson.stringify(listOf(calling.toMap()))) as List<*>)[0] as Map<*, *>)
+        assertEquals(EntryStatus.PENDING, restored!!.status)
+    }
+
+    @Test fun ordersParse() {
+        val json = """{"orders":[{"id":"abc1","customerName":"রহিম","phone":"+8801712345678",""" +
+            """"product":"গার্ড","address":"গাইবান্ধা","total":550,"status":"no_response","attempts":1}]}"""
+        val orders = OrdersParser.parse(json)
+        assertEquals(1, orders.size)
+        assertEquals("abc1", orders[0].id)
+        assertEquals(550.0, orders[0].total, 0.001)
+        assertEquals("no_response", orders[0].status)
+    }
+
+    @Test fun statsEstimateCsv() {
+        val entries = listOf(
+            QueueEntry("ক", "+8801712345678", EntryStatus.ANSWERED, 1, 1000),
+            QueueEntry("", "+8801812345678", EntryStatus.NO_ANSWER, 1, 1000),
+            QueueEntry("", "+8801912345678", EntryStatus.PENDING)
+        )
+        val st = QueueStats.of(entries)
+        assertEquals(3, st.total); assertEquals(2, st.done); assertEquals(1, st.remaining)
+        assertTrue(QueueStats.estimateText(500, 10).contains("ঘণ্টা"))
+        val csv = QueueStats.toCsv(entries)
+        assertTrue(csv.contains("name,number,status"))
+        assertTrue(csv.contains("+8801712345678,answered"))
+    }
+
+    @Test fun followUpDueLogic() {
+        val now = 1_000_000L
+        val e = QueueEntry("ক", "+8801712345678", EntryStatus.NO_ANSWER, 1, now,
+            followUpAtMs = now + 3600_000, followUpRoundsDone = 0)
+        assertTrue(!FollowUp.isDue(e, now, maxRounds = 1, paused = false))
+        assertTrue(FollowUp.isDue(e, now + 3600_000, maxRounds = 1, paused = false))
+        assertTrue(!FollowUp.isDue(e, now + 3600_000, maxRounds = 1, paused = true))
+        e.followUpRoundsDone = 1
+        assertTrue(!FollowUp.isDue(e, now + 7200_000, maxRounds = 1, paused = false))
+        // উত্তর পাওয়া নম্বরে ফলো-আপ নয়
+        val answered = QueueEntry("খ", "+8801812345678", EntryStatus.ANSWERED, 1, now,
+            followUpAtMs = now, followUpRoundsDone = 0)
+        assertTrue(!FollowUp.isDue(answered, now + 3600_000, maxRounds = 1, paused = false))
+        // JSON-এ follow-up সময় টিকে থাকে
+        val back = QueueEntry.fromMap(
+            (MiniJson.parse(MiniJson.stringify(listOf(e.toMap()))) as List<*>)[0] as Map<*, *>)!!
+        assertEquals(now + 3600_000, back.followUpAtMs)
+        assertEquals(1, back.followUpRoundsDone)
+    }
+
+    @Test fun unknownFollowUpDue() {
+        val now = 1_000_000L
+        val e = QueueEntry("", "+8801712345678", EntryStatus.UNKNOWN, 1, now,
+            followUpAtMs = now, followUpRoundsDone = 0)
+        assertTrue(FollowUp.isDue(e, now + 1, maxRounds = 1, paused = false))
+        val back = QueueEntry.fromMap(
+            (MiniJson.parse(MiniJson.stringify(listOf(e.toMap()))) as List<*>)[0] as Map<*, *>)!!
+        assertEquals(EntryStatus.UNKNOWN, back.status)
+    }
+
+    @Test fun updaterLogic() {
+        assertEquals(12, UpdaterLogic.versionCodeOf("v1.0.12"))
+        assertEquals(-1, UpdaterLogic.versionCodeOf("v2.0.1"))
+        assertEquals(-1, UpdaterLogic.versionCodeOf("release"))
+        assertTrue(UpdaterLogic.isNewer(13, 12))
+        assertTrue(!UpdaterLogic.isNewer(12, 12))
+        assertTrue(!UpdaterLogic.isNewer(11, 12))
+        val sha = "a".repeat(64)
+        val json = """{"tag_name":"v1.0.13","draft":false,"prerelease":false,""" +
+            """"body":"notes sha256: $sha","assets":[""" +
+            """{"name":"sim-voice-call-release.apk","size":123456,""" +
+            """"browser_download_url":"https://github.com/faridahmed6682-bussiness/sim-voice-call-android/releases/download/v1.0.13/sim-voice-call-release.apk"}]}"""
+        val info = UpdaterLogic.parseLatestRelease(json)!!
+        assertEquals("1.0.13", info.versionName)
+        assertEquals(13, info.versionCode)
+        assertEquals(123456L, info.apkSize)
+        assertEquals(sha, info.sha256)
+        // অন্য repo-র APK হলে বাতিল
+        val bad = json.replace("faridahmed6682-bussiness/sim-voice-call-android", "evil/other")
+        assertTrue(UpdaterLogic.parseLatestRelease(bad) == null)
+        // draft হলে বাতিল
+        assertTrue(UpdaterLogic.parseLatestRelease(json.replace("\"draft\":false", "\"draft\":true")) == null)
+    }
+
+    @Test fun markingBusyRejectedDurationCsv() {
+        val now = 1_700_000_000_000L
+        val entries = listOf(
+            QueueEntry("ক", "+8801712345678", EntryStatus.ANSWERED, 1, now,
+                lastCallAtMs = now, answeredAtMs = now + 5000, durationSec = 42,
+                disconnectCause = "REMOTE"),
+            QueueEntry("", "+8801812345678", EntryStatus.BUSY, 1, now,
+                followUpAtMs = now + 3600_000, disconnectCause = "BUSY"),
+            QueueEntry("", "+8801912345678", EntryStatus.REJECTED, 1, now,
+                followUpAtMs = now + 3600_000, disconnectCause = "REJECTED")
+        )
+        val st = QueueStats.of(entries)
+        assertEquals(1, st.busy); assertEquals(1, st.rejected); assertEquals(3, st.done)
+        assertTrue(FollowUp.isDue(entries[1], now + 3600_000, 1, false))
+        assertTrue(FollowUp.isDue(entries[2], now + 3600_000, 1, false))
+        val csv = QueueStats.toCsv(entries)
+        assertTrue(csv.contains("duration_sec,disconnect_cause"))
+        assertTrue(csv.contains(",42,REMOTE,"))
+        assertTrue(csv.contains("busy"))
+        // JSON round-trip-এ mark তথ্য টিকে
+        val back = QueueEntry.fromMap(
+            (MiniJson.parse(MiniJson.stringify(listOf(entries[0].toMap()))) as List<*>)[0] as Map<*, *>)!!
+        assertEquals(42L, back.durationSec)
+        assertEquals("REMOTE", back.disconnectCause)
+        assertEquals(now + 5000, back.answeredAtMs)
+    }
+
+    @Test fun callingHoursGuard() {
+        // রাত ১১টায় (23:00) হলে পরের দিন সকাল ৯টা
+        val cal = java.util.Calendar.getInstance()
+        cal.set(2026, 11, 23, 23, 0, 0); cal.set(java.util.Calendar.MILLISECOND, 0)
+        val adjusted = FollowUp.applyCallingHours(cal.timeInMillis, guardOn = true)
+        val out = java.util.Calendar.getInstance().apply { timeInMillis = adjusted }
+        assertEquals(24, out.get(java.util.Calendar.DAY_OF_MONTH))
+        assertEquals(9, out.get(java.util.Calendar.HOUR_OF_DAY))
+        // দিনের বেলায় অপরিবর্তিত, guard বন্ধ থাকলেও অপরিবর্তিত
+        cal.set(2026, 11, 23, 14, 0, 0)
+        assertEquals(cal.timeInMillis, FollowUp.applyCallingHours(cal.timeInMillis, guardOn = true))
+        cal.set(2026, 11, 23, 23, 0, 0)
+        assertEquals(cal.timeInMillis, FollowUp.applyCallingHours(cal.timeInMillis, guardOn = false))
+    }
+}

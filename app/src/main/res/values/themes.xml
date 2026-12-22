@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.SimVoiceCall" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">#F7FAF7</item>
+        <item name="android:statusBarColor">#14532D</item>
+        <item name="android:navigationBarColor">#14532D</item>
+        <item name="android:colorAccent">#15803D</item>
+        <item name="android:textColorPrimary">#14261A</item>
+        <item name="android:textColorSecondary">#4B5B50</item>
+        <item name="android:fontFamily">sans</item>
+    </style>
+</resources>

@@ -1,0 +1,553 @@
+package com.farid.simvoicecall
+
+/**
+ * খাঁটি (pure) লজিক — Android API নেই, তাই JVM unit test-এ সরাসরি চলে।
+ * org.json এখানে ব্যবহার করা হয়নি (unit test classpath-এ সেটা stub)।
+ */
+
+// ---------------------------------------------------------------- ফোন নম্বর
+
+sealed class PhoneResult {
+    data class Ok(val e164: String, val local: String) : PhoneResult()
+    data class Bad(val reasonBn: String) : PhoneResult()
+}
+
+object BdPhone {
+    private val LOCAL = Regex("^01[3-9]\\d{8}$")
+
+    /** শুধু বাংলাদেশি মোবাইল (01[3-9]xxxxxxxx)। প্রিমিয়াম/শর্টকোড/আন্তর্জাতিক/ল্যান্ডলাইন বাতিল। */
+    fun validate(raw: String?): PhoneResult {
+        val s = (raw ?: "").trim().replace(" ", "").replace("-", "").replace("(", "").replace(")", "")
+        if (s.isEmpty()) return PhoneResult.Bad("নম্বর খালি")
+        if (!s.all { it.isDigit() || it == '+' }) return PhoneResult.Bad("নম্বরে অক্ষর আছে: $raw")
+        val local = when {
+            LOCAL.matches(s) -> s
+            s.startsWith("+880") && LOCAL.matches(s.drop(3)) -> s.drop(3)
+            s.startsWith("880") && LOCAL.matches(s.drop(2)) -> s.drop(2)
+            else -> null
+        }
+        if (local != null) return PhoneResult.Ok("+88$local", local)
+        val reason = when {
+            s.startsWith("+") && !s.startsWith("+880") -> "আন্তর্জাতিক নম্বরে কল করা যাবে না: $raw"
+            s.length <= 6 -> "শর্টকোড/প্রিমিয়াম নম্বরে কল করা যাবে না: $raw"
+            s.startsWith("096") || s.startsWith("09") -> "প্রিমিয়াম/আইপি নম্বরে কল করা যাবে না: $raw"
+            s.startsWith("02") || s.startsWith("0") && !s.startsWith("01") -> "ল্যান্ডলাইন নম্বরে কল করা যাবে না: $raw"
+            s.startsWith("01") -> "মোবাইল নম্বর ঠিক নেই (01 দিয়ে শুরু, মোট ১১ ডিজিট লাগবে): $raw"
+            else -> "বাংলাদেশি মোবাইল নম্বর নয়: $raw"
+        }
+        return PhoneResult.Bad(reason)
+    }
+
+    fun isValid(raw: String?): Boolean = validate(raw) is PhoneResult.Ok
+}
+
+// ---------------------------------------------------------------- স্ক্রিপ্ট
+
+object Scripts {
+    const val DEFAULT_TEMPLATE: String =
+        "আসসালামু আলাইকুম {name}। মুনসি স্টোর থেকে বলছি। আপনার অর্ডারটি কনফার্ম করার জন্য কল করেছি। " +
+            "অর্ডারটি ঠিক থাকলে ক্যাশ অন ডেলিভারিতে পণ্য পেয়ে টাকা পরিশোধ করবেন। " +
+            "কোনো পরিবর্তন থাকলে এই নম্বরে কল করে জানাবেন। ধন্যবাদ।"
+
+    const val DEFAULT_MANUAL: String =
+        "আসসালামু আলাইকুম। মুনসি স্টোর থেকে বলছি। আপনার অর্ডারটি কনফার্ম করার জন্য কল করেছি। " +
+            "অর্ডারটি ঠিক থাকলে ক্যাশ অন ডেলিভারিতে পণ্য পেয়ে টাকা পরিশোধ করবেন। " +
+            "কোনো পরিবর্তন থাকলে এই নম্বরে কল করে জানাবেন। ধন্যবাদ।"
+
+    fun banglaDigits(s: String): String {
+        val bn = "০১২৩৪৫৬৭৮৯"
+        return s.map { c -> if (c in '0'..'9') bn[c - '0'] else c }.joinToString("")
+    }
+
+    fun money(total: Double): String {
+        val v = if (total == total.toLong().toDouble()) total.toLong().toString()
+        else String.format("%.2f", total)
+        return banglaDigits(v)
+    }
+
+    /** {name} {number} {product} {total} বসায়; নাম না থাকলে বাড়তি ফাঁকা জায়গা পরিষ্কার করে। */
+    fun render(template: String, name: String = "", number: String = "",
+               product: String = "", total: Double? = null): String {
+        var out = template
+            .replace("{name}", name.trim())
+            .replace("{number}", banglaDigits(number.trim()))
+            .replace("{product}", product.trim())
+            .replace("{total}", if (total == null) "" else money(total))
+        out = out.replace(Regex(" +"), " ").replace(" ।", "।").replace(" ,", ",").trim()
+        return out
+    }
+
+    fun orderScript(name: String, product: String, total: Double): String {
+        val who = if (name.isBlank()) "" else " $name"
+        val prod = if (product.isBlank()) "আপনার অর্ডার করা পণ্য" else product
+        val bill = if (total > 0) "মোট বিল ${money(total)} টাকা। " else ""
+        return "আসসালামু আলাইকুম$who। মুনসি স্টোর থেকে বলছি। আপনার অর্ডারটি কনফার্ম করার জন্য কল করেছি। " +
+            "আপনি অর্ডার করেছেন $prod। $bill" +
+            "অর্ডারটি ঠিক থাকলে ক্যাশ অন ডেলিভারিতে পণ্য পেয়ে টাকা পরিশোধ করবেন। " +
+            "কোনো পরিবর্তন থাকলে এই নম্বরে কল করে জানাবেন। ধন্যবাদ।"
+    }
+}
+
+// ---------------------------------------------------------------- ছোট JSON
+
+/** org.json-এর বদলে ছোট pure JSON parser/writer (unit test-এ চলে)। */
+object MiniJson {
+    fun parse(text: String): Any? {
+        val p = Parser(text)
+        val v = p.value()
+        p.ws()
+        return v
+    }
+
+    private class Parser(val s: String) {
+        var i = 0
+        fun ws() { while (i < s.length && s[i].isWhitespace()) i++ }
+        fun value(): Any? {
+            ws()
+            if (i >= s.length) return null
+            return when (s[i]) {
+                '{' -> obj()
+                '[' -> arr()
+                '"' -> str()
+                't' -> { expect("true"); true }
+                'f' -> { expect("false"); false }
+                'n' -> { expect("null"); null }
+                else -> num()
+            }
+        }
+        fun expect(w: String) {
+            require(s.startsWith(w, i)) { "bad json at $i" }
+            i += w.length
+        }
+        fun obj(): Map<String, Any?> {
+            val m = LinkedHashMap<String, Any?>()
+            i++; ws()
+            if (i < s.length && s[i] == '}') { i++; return m }
+            while (true) {
+                ws(); val k = str(); ws()
+                require(i < s.length && s[i] == ':') { "expected : at $i" }
+                i++; m[k] = value(); ws()
+                if (i < s.length && s[i] == ',') { i++; continue }
+                if (i < s.length && s[i] == '}') { i++; return m }
+                throw IllegalArgumentException("bad object at $i")
+            }
+        }
+        fun arr(): List<Any?> {
+            val l = ArrayList<Any?>()
+            i++; ws()
+            if (i < s.length && s[i] == ']') { i++; return l }
+            while (true) {
+                l.add(value()); ws()
+                if (i < s.length && s[i] == ',') { i++; continue }
+                if (i < s.length && s[i] == ']') { i++; return l }
+                throw IllegalArgumentException("bad array at $i")
+            }
+        }
+        fun str(): String {
+            require(i < s.length && s[i] == '"') { "expected string at $i" }
+            i++
+            val sb = StringBuilder()
+            while (i < s.length) {
+                val c = s[i++]
+                when (c) {
+                    '"' -> return sb.toString()
+                    '\\' -> {
+                        if (i >= s.length) break
+                        when (val e = s[i++]) {
+                            '"' -> sb.append('"')
+                            '\\' -> sb.append('\\')
+                            '/' -> sb.append('/')
+                            'b' -> sb.append('\b')
+                            'f' -> sb.append('\u000C')
+                            'n' -> sb.append('\n')
+                            'r' -> sb.append('\r')
+                            't' -> sb.append('\t')
+                            'u' -> {
+                                if (i + 4 <= s.length) {
+                                    sb.append(s.substring(i, i + 4).toIntOrNull(16)?.toChar() ?: '?')
+                                    i += 4
+                                }
+                            }
+                            else -> sb.append(e)
+                        }
+                    }
+                    else -> sb.append(c)
+                }
+            }
+            throw IllegalArgumentException("unterminated string")
+        }
+        fun num(): Double {
+            val start = i
+            while (i < s.length && (s[i].isDigit() || s[i] in "+-.eE")) i++
+            return s.substring(start, i).toDoubleOrNull()
+                ?: throw IllegalArgumentException("bad number at $start")
+        }
+    }
+
+    fun stringify(v: Any?): String {
+        val sb = StringBuilder()
+        write(sb, v)
+        return sb.toString()
+    }
+
+    private fun write(sb: StringBuilder, v: Any?) {
+        when (v) {
+            null -> sb.append("null")
+            is String -> writeString(sb, v)
+            is Boolean -> sb.append(v.toString())
+            is Number -> {
+                val d = v.toDouble()
+                if (d == d.toLong().toDouble() && !d.isInfinite()) sb.append(d.toLong().toString())
+                else sb.append(d.toString())
+            }
+            is Map<*, *> -> {
+                sb.append('{')
+                var first = true
+                for ((k, value) in v) {
+                    if (!first) sb.append(',')
+                    first = false
+                    writeString(sb, k.toString())
+                    sb.append(':')
+                    write(sb, value)
+                }
+                sb.append('}')
+            }
+            is Iterable<*> -> {
+                sb.append('[')
+                var first = true
+                for (e in v) {
+                    if (!first) sb.append(',')
+                    first = false
+                    write(sb, e)
+                }
+                sb.append(']')
+            }
+            else -> writeString(sb, v.toString())
+        }
+    }
+
+    private fun writeString(sb: StringBuilder, s: String) {
+        sb.append('"')
+        for (c in s) {
+            when (c) {
+                '"' -> sb.append("\\\"")
+                '\\' -> sb.append("\\\\")
+                '\n' -> sb.append("\\n")
+                '\r' -> sb.append("\\r")
+                '\t' -> sb.append("\\t")
+                else -> if (c.code < 0x20) sb.append(String.format("\\u%04x", c.code)) else sb.append(c)
+            }
+        }
+        sb.append('"')
+    }
+}
+
+// ---------------------------------------------------------------- কিউ (bulk)
+
+enum class EntryStatus { PENDING, CALLING, ANSWERED, NO_ANSWER, BUSY, REJECTED, FAILED, UNKNOWN }
+
+data class QueueEntry(
+    val name: String,
+    val phone: String,           // +8801XXXXXXXXX
+    var status: EntryStatus = EntryStatus.PENDING,
+    var attempts: Int = 0,
+    var updatedAtMs: Long = 0,
+    var note: String = "",
+    /** ফলো-আপ কলের নির্ধারিত সময় (epoch ms); 0 = নির্ধারিত নেই। */
+    var followUpAtMs: Long = 0,
+    /** কয় রাউন্ড ফলো-আপ কল ইতিমধ্যে করা হয়েছে। */
+    var followUpRoundsDone: Int = 0,
+    /** শেষ কলের সময়, উত্তর ধরার সময়, কথা বলার দৈর্ঘ্য (সেকেন্ড), disconnect কারণ। */
+    var lastCallAtMs: Long = 0,
+    var answeredAtMs: Long = 0,
+    var durationSec: Long = 0,
+    var disconnectCause: String = ""
+) {
+    fun toMap(): Map<String, Any?> = linkedMapOf(
+        "name" to name, "phone" to phone, "status" to status.name,
+        "attempts" to attempts, "updatedAtMs" to updatedAtMs, "note" to note,
+        "followUpAtMs" to followUpAtMs, "followUpRoundsDone" to followUpRoundsDone,
+        "lastCallAtMs" to lastCallAtMs, "answeredAtMs" to answeredAtMs,
+        "durationSec" to durationSec, "disconnectCause" to disconnectCause
+    )
+    companion object {
+        fun fromMap(m: Map<*, *>): QueueEntry? {
+            val phone = m["phone"]?.toString() ?: return null
+            val st = try { EntryStatus.valueOf(m["status"]?.toString() ?: "PENDING") }
+                     catch (e: Exception) { EntryStatus.PENDING }
+            return QueueEntry(
+                name = m["name"]?.toString() ?: "",
+                phone = phone,
+                status = if (st == EntryStatus.CALLING) EntryStatus.PENDING else st,
+                attempts = (m["attempts"] as? Number)?.toInt() ?: 0,
+                updatedAtMs = (m["updatedAtMs"] as? Number)?.toLong() ?: 0,
+                note = m["note"]?.toString() ?: "",
+                followUpAtMs = (m["followUpAtMs"] as? Number)?.toLong() ?: 0,
+                followUpRoundsDone = (m["followUpRoundsDone"] as? Number)?.toInt() ?: 0,
+                lastCallAtMs = (m["lastCallAtMs"] as? Number)?.toLong() ?: 0,
+                answeredAtMs = (m["answeredAtMs"] as? Number)?.toLong() ?: 0,
+                durationSec = (m["durationSec"] as? Number)?.toLong() ?: 0,
+                disconnectCause = m["disconnectCause"]?.toString() ?: ""
+            )
+        }
+    }
+}
+
+data class ImportResult(
+    val entries: List<QueueEntry>,
+    val invalid: List<String>,
+    val duplicates: Int
+)
+
+object Importer {
+    private val PHONE_TOKEN = Regex("^[+\\d][\\d\\-]{5,}$")
+    private val HEADER_WORDS = listOf("phone", "number", "mobile", "name", "নম্বর", "নাম", "মোবাইল")
+
+    /**
+     * লাইন/কমা/স্পেস আলাদা করা তালিকা, CSV (name,number বা number,name) — সব চলে।
+     * existing = আগে থেকে কিউতে থাকা নম্বর (সেগুলো duplicate হিসেবে বাদ)।
+     */
+    fun parse(text: String, existing: Set<String> = emptySet(), cap: Int = 5000): ImportResult {
+        val out = ArrayList<QueueEntry>()
+        val invalid = ArrayList<String>()
+        var duplicates = 0
+        val seen = HashSet(existing)
+
+        fun add(name: String, rawPhone: String, sourceLine: String) {
+            when (val r = BdPhone.validate(rawPhone)) {
+                is PhoneResult.Ok -> {
+                    if (!seen.add(r.e164)) { duplicates++; return }
+                    if (out.size >= cap) { invalid.add("সীমা $cap পূর্ণ, বাদ: $sourceLine"); return }
+                    out.add(QueueEntry(name = name.trim().trim('"', '\''), phone = r.e164))
+                }
+                is PhoneResult.Bad -> invalid.add(r.reasonBn)
+            }
+        }
+
+        for (rawLine in text.lines()) {
+            val line = rawLine.trim().trimStart('\uFEFF')
+            if (line.isEmpty()) continue
+            val lower = line.lowercase()
+            val hasSeparator = line.any { it == ',' || it == ';' || it == '\t' }
+            if (hasSeparator) {
+                val parts = line.split(',', ';', '\t').map { it.trim() }.filter { it.isNotEmpty() }
+                // কমা-আলাদা শুধু নম্বরের তালিকা হলে প্রতিটিই নম্বর (নাম নয়)
+                if (parts.size > 1 && parts.all { PHONE_TOKEN.matches(it.replace(" ", "")) }) {
+                    parts.forEach { add("", it, line) }
+                    continue
+                }
+                val phonePart = parts.firstOrNull { BdPhone.isValid(it) }
+                if (phonePart != null) {
+                    val name = parts.filter { it != phonePart }.joinToString(" ")
+                    add(name, phonePart, line)
+                } else if (HEADER_WORDS.any { lower.contains(it) }) {
+                    continue // CSV header
+                } else {
+                    // কমা-আলাদা শুধু নম্বরের তালিকা হতে পারে
+                    val phoneLike = parts.filter { PHONE_TOKEN.matches(it.replace(" ", "")) }
+                    if (phoneLike.size == parts.size && parts.size > 1) {
+                        parts.forEach { add("", it, line) }
+                    } else invalid.add("নম্বর পাওয়া যায়নি: $line")
+                }
+                continue
+            }
+            val tokens = line.split(Regex("\\s+")).filter { it.isNotEmpty() }
+            val phoneTokens = tokens.filter { PHONE_TOKEN.matches(it) }
+            when {
+                tokens.size == 1 -> add("", tokens[0], line)
+                phoneTokens.size == tokens.size -> tokens.forEach { add("", it, line) }
+                phoneTokens.size == 1 -> {
+                    val name = tokens.filter { it != phoneTokens[0] }.joinToString(" ")
+                    add(name, phoneTokens[0], line)
+                }
+                HEADER_WORDS.any { lower.contains(it) } && phoneTokens.isEmpty() -> continue
+                else -> invalid.add("বোঝা যায়নি: $line")
+            }
+        }
+        return ImportResult(out, invalid, duplicates)
+    }
+}
+
+object QueueStats {
+    data class Stats(val total: Int, val done: Int, val answered: Int, val noAnswer: Int,
+                     val failed: Int, val remaining: Int, val busy: Int = 0,
+                     val rejected: Int = 0, val unknown: Int = 0)
+
+    fun of(entries: List<QueueEntry>): Stats {
+        val answered = entries.count { it.status == EntryStatus.ANSWERED }
+        val noAnswer = entries.count { it.status == EntryStatus.NO_ANSWER }
+        val failed = entries.count { it.status == EntryStatus.FAILED }
+        val unknown = entries.count { it.status == EntryStatus.UNKNOWN }
+        val busy = entries.count { it.status == EntryStatus.BUSY }
+        val rejected = entries.count { it.status == EntryStatus.REJECTED }
+        val remaining = entries.count {
+            it.status == EntryStatus.PENDING || it.status == EntryStatus.CALLING
+        }
+        return Stats(entries.size, answered + noAnswer + failed + unknown + busy + rejected, answered, noAnswer, failed, remaining, busy, rejected, unknown)
+    }
+
+    /** গড়ে এক কল ~৪৫ সেকেন্ড (রিং+মেসেজ×২) + বিরতি। */
+    fun estimateText(remaining: Int, delaySec: Int, avgCallSec: Int = 45): String {
+        if (remaining <= 0) return "বাকি নেই"
+        val totalSec = remaining.toLong() * (avgCallSec + delaySec)
+        val h = totalSec / 3600
+        val m = (totalSec % 3600) / 60
+        val bn = Scripts.banglaDigits(h.toString())
+        val bm = Scripts.banglaDigits(m.toString())
+        return if (h > 0) "আনুমানিক $bn ঘণ্টা $bm মিনিট লাগবে"
+        else "আনুমানিক $bm মিনিট লাগবে"
+    }
+
+    fun toCsv(entries: List<QueueEntry>): String {
+        fun esc(s: String): String =
+            if (s.any { it == ',' || it == '"' || it == '\n' }) "\"" + s.replace("\"", "\"\"") + "\"" else s
+        val sb = StringBuilder()
+        sb.append('\uFEFF') // Excel-এ বাংলা ঠিক দেখাতে BOM
+        sb.append("name,number,status,attempts,last_call_at,answered_at,duration_sec,disconnect_cause,followup_rounds,next_retry_at,updated_at,note\n")
+        for (e in entries) {
+            sb.append(esc(e.name)).append(',')
+                .append(esc(e.phone)).append(',')
+                .append(e.status.name.lowercase()).append(',')
+                .append(e.attempts).append(',')
+                .append(if (e.lastCallAtMs > 0) java.time.Instant.ofEpochMilli(e.lastCallAtMs).toString() else "")
+                .append(',')
+                .append(if (e.answeredAtMs > 0) java.time.Instant.ofEpochMilli(e.answeredAtMs).toString() else "")
+                .append(',')
+                .append(e.durationSec).append(',')
+                .append(esc(e.disconnectCause)).append(',')
+                .append(e.followUpRoundsDone).append(',')
+                .append(if (e.followUpAtMs > 0) java.time.Instant.ofEpochMilli(e.followUpAtMs).toString() else "")
+                .append(',')
+                .append(if (e.updatedAtMs > 0) java.time.Instant.ofEpochMilli(e.updatedAtMs).toString() else "")
+                .append(',').append(esc(e.note)).append('\n')
+        }
+        return sb.toString()
+    }
+}
+
+// ---------------------------------------------------------------- ফলো-আপ
+
+object FollowUp {
+    /**
+     * উত্তর না-পাওয়া (no-answer/busy/failed) নম্বরে ১–২ ঘণ্টা পর আবার কল।
+     * উত্তর পাওয়া নম্বর = শেষ, অটো আবার কল নয় (শুধু ম্যানুয়াল re-queue)।
+     */
+    fun isDue(e: QueueEntry, nowMs: Long, maxRounds: Int, paused: Boolean): Boolean =
+        !paused && e.followUpAtMs in 1..nowMs && e.followUpRoundsDone < maxRounds &&
+            (e.status == EntryStatus.NO_ANSWER || e.status == EntryStatus.BUSY || e.status == EntryStatus.REJECTED || e.status == EntryStatus.FAILED || e.status == EntryStatus.UNKNOWN)
+
+    fun nextDueMs(entries: List<QueueEntry>, maxRounds: Int): Long? =
+        entries.filter { it.followUpAtMs > 0 && it.followUpRoundsDone < maxRounds }
+            .minOfOrNull { it.followUpAtMs }
+
+    /**
+     * কলিং-আওয়ার গার্ড চালু থাকলে রাত ৯টা–সকাল ৯টার মধ্যে পড়া সময়
+     * পরের সকাল ৯টায় সরিয়ে দেয়।
+     */
+    fun applyCallingHours(atMs: Long, guardOn: Boolean): Long {
+        if (!guardOn) return atMs
+        val cal = java.util.Calendar.getInstance().apply { timeInMillis = atMs }
+        val hour = cal.get(java.util.Calendar.HOUR_OF_DAY)
+        if (hour in 9 until 21) return atMs
+        if (hour >= 21) cal.add(java.util.Calendar.DAY_OF_MONTH, 1)
+        cal.set(java.util.Calendar.HOUR_OF_DAY, 9)
+        cal.set(java.util.Calendar.MINUTE, 0)
+        cal.set(java.util.Calendar.SECOND, 0)
+        cal.set(java.util.Calendar.MILLISECOND, 0)
+        return cal.timeInMillis
+    }
+
+    fun isCallingHour(nowMs: Long): Boolean {
+        val hour = java.util.Calendar.getInstance()
+            .apply { timeInMillis = nowMs }.get(java.util.Calendar.HOUR_OF_DAY)
+        return hour in 9 until 21
+    }
+}
+
+// ---------------------------------------------------------------- সার্ভার অর্ডার
+
+data class ServerOrder(
+    val id: String, val customerName: String, val phone: String,
+    val product: String, val total: Double, val status: String, val attempts: Int
+)
+
+object OrdersParser {
+    /** বিদ্যমান সার্ভারের আকার: {"orders":[{id,customerName,phone,product,total,status,attempts}]} */
+    fun parse(json: String): List<ServerOrder> {
+        val root = MiniJson.parse(json) as? Map<*, *> ?: return emptyList()
+        val list = root["orders"] as? List<*> ?: return emptyList()
+        return list.mapNotNull { item ->
+            val m = item as? Map<*, *> ?: return@mapNotNull null
+            val id = m["id"]?.toString() ?: return@mapNotNull null
+            ServerOrder(
+                id = id,
+                customerName = m["customerName"]?.toString() ?: "",
+                phone = m["phone"]?.toString() ?: "",
+                product = m["product"]?.toString() ?: "",
+                total = (m["total"] as? Number)?.toDouble() ?: 0.0,
+                status = m["status"]?.toString() ?: "",
+                attempts = (m["attempts"] as? Number)?.toInt() ?: 0
+            )
+        }
+    }
+}
+
+// ---------------------------------------------------------------- অটো আপডেট
+
+data class UpdateInfo(
+    val versionName: String,
+    val versionCode: Int,
+    val notes: String,
+    val apkUrl: String,
+    val apkSize: Long,
+    val sha256: String
+)
+
+object UpdaterLogic {
+    /** "v1.0.12" -> 12 (versionCode = run_number), বোঝা না গেলে -1 */
+    fun versionCodeOf(tag: String): Int {
+        val clean = tag.trim().removePrefix("v").removePrefix("V")
+        val parts = clean.split(".")
+        if (parts.size != 3) return -1
+        if (parts[0] != "1" || parts[1] != "0") return -1
+        return parts[2].toIntOrNull() ?: -1
+    }
+
+    fun isNewer(remoteCode: Int, currentCode: Int): Boolean =
+        remoteCode > 0 && remoteCode > currentCode
+
+    /** GitHub Releases latest JSON থেকে আপডেট তথ্য; APK asset না থাকলে null। */
+    fun parseLatestRelease(json: String): UpdateInfo? {
+        val root = MiniJson.parse(json) as? Map<*, *> ?: return null
+        if (root["draft"] == true || root["prerelease"] == true) return null
+        val tag = root["tag_name"]?.toString() ?: return null
+        val code = versionCodeOf(tag)
+        if (code <= 0) return null
+        val assets = root["assets"] as? List<*> ?: return null
+        var apkUrl = ""
+        var apkSize = 0L
+        for (a in assets) {
+            val m = a as? Map<*, *> ?: continue
+            val name = m["name"]?.toString() ?: continue
+            if (name == "sim-voice-call-release.apk") {
+                apkUrl = m["browser_download_url"]?.toString() ?: ""
+                apkSize = (m["size"] as? Number)?.toLong() ?: 0L
+            }
+        }
+        if (!apkUrl.startsWith("https://github.com/faridahmed6682-bussiness/sim-voice-call-android/")) {
+            return null
+        }
+        val notes = root["body"]?.toString() ?: ""
+        val sha = Regex("(?i)sha-?256[: ]+([0-9a-f]{64})").find(notes)?.groupValues?.get(1)
+            ?.lowercase() ?: ""
+        if (sha.isEmpty() || apkSize <= 0) return null // যাচাই ছাড়া আপডেট নয়
+        return UpdateInfo(
+            versionName = tag.removePrefix("v"),
+            versionCode = code,
+            notes = notes,
+            apkUrl = apkUrl,
+            apkSize = apkSize,
+            sha256 = sha
+        )
+    }
+}

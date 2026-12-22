@@ -1,0 +1,273 @@
+package com.farid.simvoicecall
+
+import android.content.Context
+import android.content.SharedPreferences
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import java.io.File
+import java.security.KeyStore
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+/** সাধারণ সেটিংস (API key এখানে নয় — SecureStore-এ)। */
+object Prefs {
+    private fun p(ctx: Context): SharedPreferences =
+        ctx.getSharedPreferences("settings", Context.MODE_PRIVATE)
+
+    fun getString(ctx: Context, k: String, def: String): String = p(ctx).getString(k, def) ?: def
+    fun putString(ctx: Context, k: String, v: String) { p(ctx).edit().putString(k, v).apply() }
+    fun getBool(ctx: Context, k: String, def: Boolean): Boolean = p(ctx).getBoolean(k, def)
+    fun putBool(ctx: Context, k: String, v: Boolean) { p(ctx).edit().putBoolean(k, v).apply() }
+    fun getInt(ctx: Context, k: String, def: Int): Int = p(ctx).getInt(k, def)
+    fun putInt(ctx: Context, k: String, v: Int) { p(ctx).edit().putInt(k, v).apply() }
+
+    const val TEMPLATE = "template"
+    const val VOICE_SOURCE = "voiceSource"       // TTS / REC
+    const val RECORDING_ID = "recordingId"
+    const val REPEAT = "repeat"
+    const val BOOST = "boost"
+    const val DELAY_SEC = "delaySec"
+    const val FOLLOWUP_ENABLED = "followUpEnabled"
+    const val FOLLOWUP_DELAY_MIN = "followUpDelayMin"
+    const val FOLLOWUP_ROUNDS = "followUpRounds"
+    const val FOLLOWUP_PAUSED = "followUpPaused"
+    const val CALLING_HOURS_GUARD = "callingHoursGuard"
+    const val WAKE_LOCK = "wakeLock"
+    const val SERVER_URL = "serverUrl"
+    const val SIM_ID = "simId"
+    const val SIM_COMPONENT = "simComponent"
+    const val LAST_ORDER_ID = "lastOrderId"
+    const val LAST_ORDER_ANSWERED = "lastOrderAnswered"
+    const val CALLED_ORDER_IDS = "calledOrderIds"
+    const val TTS_VOICE = "ttsVoice"
+    const val TTS_SPEED = "ttsSpeedX100"
+    const val TTS_PITCH = "ttsPitchX100"
+    const val GEMINI_TEXT_MODEL = "geminiTextModel"
+    const val GEMINI_TTS_MODEL = "geminiTtsModel"
+    const val GEMINI_VOICE = "geminiVoice"
+
+    fun calledOrderIds(ctx: Context): MutableSet<String> =
+        (p(ctx).getStringSet(CALLED_ORDER_IDS, emptySet()) ?: emptySet()).toMutableSet()
+
+    fun markOrderCalled(ctx: Context, id: String) {
+        val s = calledOrderIds(ctx); s.add(id)
+        p(ctx).edit().putStringSet(CALLED_ORDER_IDS, s).apply()
+    }
+}
+
+/** API key: Android Keystore AES-GCM দিয়ে এনক্রিপ্ট করে রাখা হয়, কখনো লগ হয় না। */
+object SecureStore {
+    private const val ALIAS = "simvoicecall_api_key"
+    private const val PREF = "secure"
+    private const val KEY = "apiKeyEnc"
+
+    private fun secretKey(): SecretKey {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (ks.getEntry(ALIAS, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
+        val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        gen.init(
+            KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build()
+        )
+        return gen.generateKey()
+    }
+
+    fun saveApiKey(ctx: Context, plain: String) = saveSecret(ctx, KEY, plain)
+    fun apiKey(ctx: Context): String = secret(ctx, KEY)
+    fun hasApiKey(ctx: Context): Boolean = apiKey(ctx).isNotEmpty()
+
+    fun saveGeminiKey(ctx: Context, plain: String) = saveSecret(ctx, GEMINI_KEY, plain)
+    fun geminiKey(ctx: Context): String = secret(ctx, GEMINI_KEY)
+    fun hasGeminiKey(ctx: Context): Boolean = geminiKey(ctx).isNotEmpty()
+    fun removeGeminiKey(ctx: Context) = saveSecret(ctx, GEMINI_KEY, "")
+
+    private const val GEMINI_KEY = "geminiKeyEnc"
+
+    private fun saveSecret(ctx: Context, name: String, plain: String) {
+        if (plain.isBlank()) {
+            ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().remove(name).apply()
+            return
+        }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, secretKey())
+        val iv = cipher.iv
+        val ct = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
+        val stored = Base64.encodeToString(iv, Base64.NO_WRAP) + ":" +
+            Base64.encodeToString(ct, Base64.NO_WRAP)
+        ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putString(name, stored).apply()
+    }
+
+    private fun secret(ctx: Context, name: String): String {
+        val stored = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).getString(name, null)
+            ?: return ""
+        return try {
+            val (ivB64, ctB64) = stored.split(":", limit = 2)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(
+                Cipher.DECRYPT_MODE, secretKey(),
+                GCMParameterSpec(128, Base64.decode(ivB64, Base64.NO_WRAP))
+            )
+            String(cipher.doFinal(Base64.decode(ctB64, Base64.NO_WRAP)), Charsets.UTF_8)
+        } catch (e: Exception) {
+            ""
+        }
+    }
+}
+
+/** অ্যাপের ভিতরের লগ — স্ক্রিনে দেখায়, ফাইলে শেষ ৩০০ লাইন থাকে। */
+object AppLog {
+    private val lines = ArrayList<String>()
+    private val listeners = ArrayList<() -> Unit>()
+    private val fmt = SimpleDateFormat("HH:mm:ss", Locale.US)
+
+    @Synchronized fun add(ctx: Context, msg: String) {
+        val line = "[${fmt.format(Date())}] $msg"
+        lines.add(line)
+        while (lines.size > 300) lines.removeAt(0)
+        try {
+            val f = File(ctx.filesDir, "log.txt")
+            f.appendText(line + "\n")
+            if (f.length() > 200_000) {
+                val tail = f.readLines().takeLast(300)
+                f.writeText(tail.joinToString("\n") + "\n")
+            }
+        } catch (e: Exception) { /* লগ লেখা ব্যর্থ হলে অ্যাপ থামবে না */ }
+        listeners.toList().forEach { try { it() } catch (e: Exception) {} }
+    }
+
+    @Synchronized fun text(): String = lines.joinToString("\n")
+    @Synchronized fun addListener(l: () -> Unit) { if (!listeners.contains(l)) listeners.add(l) }
+    @Synchronized fun removeListener(l: () -> Unit) { listeners.remove(l) }
+}
+
+/** bulk কিউ — filesDir/queue.json, প্রতিটি পরিবর্তনে সেভ (রিস্টার্টেও থাকে)। */
+object QueueStore {
+    private var cache: MutableList<QueueEntry>? = null
+
+    private fun readEntries(f: File): MutableList<QueueEntry>? {
+        if (!f.exists()) return null
+        val parsed = MiniJson.parse(f.readText()) as? List<*> ?: return null
+        val list = ArrayList<QueueEntry>()
+        parsed.forEach { item ->
+            (item as? Map<*, *>)?.let { m -> QueueEntry.fromMap(m)?.let { list.add(it) } }
+        }
+        return list
+    }
+
+    @Synchronized fun load(ctx: Context): MutableList<QueueEntry> {
+        cache?.let { return it }
+        val f = File(ctx.filesDir, "queue.json")
+        val bak = File(ctx.filesDir, "queue.json.bak")
+        var list: MutableList<QueueEntry>? = null
+        try {
+            list = readEntries(f)
+        } catch (e: Exception) {
+            // corrupt ফাইল মুছি না — পাশে রেখে backup থেকে ফিরিয়ে আনি
+            try {
+                f.renameTo(File(ctx.filesDir, "queue.json.corrupt-${System.currentTimeMillis()}"))
+            } catch (e2: Exception) {}
+            AppLog.add(ctx, "কিউ ফাইল নষ্ট ছিল, backup থেকে ফিরিয়ে আনা হচ্ছে")
+            try { list = readEntries(bak) } catch (e3: Exception) { list = null }
+            if (list != null) AppLog.add(ctx, "backup থেকে ${list.size}টি নম্বর ফিরে এসেছে")
+        }
+        if (list == null) {
+            try { list = readEntries(bak) } catch (e: Exception) { list = null }
+        }
+        val result = list ?: ArrayList()
+        cache = result
+        return result
+    }
+
+    @Synchronized fun save(ctx: Context) {
+        val list = cache ?: return
+        val main = File(ctx.filesDir, "queue.json")
+        val bak = File(ctx.filesDir, "queue.json.bak")
+        try {
+            if (main.exists()) main.copyTo(bak, overwrite = true)
+        } catch (e: Exception) {}
+        val tmp = File(ctx.filesDir, "queue.json.tmp")
+        tmp.writeText(MiniJson.stringify(list.map { it.toMap() }))
+        if (!tmp.renameTo(main)) {
+            tmp.copyTo(main, overwrite = true)
+            tmp.delete()
+        }
+    }
+
+    @Synchronized fun clear(ctx: Context) {
+        cache = ArrayList()
+        save(ctx)
+    }
+}
+
+data class Recording(
+    val id: String, val name: String, val fileName: String,
+    val source: String, // recorded / imported / ai-tts
+    val createdAtMs: Long,
+    val text: String = "",        // AI ভয়েস হলে মূল লেখা
+    val voiceName: String = "",   // AI ভয়েস হলে TTS ভয়েসের নাম
+    val speed: Float = 1.0f,
+    val pitch: Float = 1.0f
+)
+
+/** রেকর্ডিংয়ের তালিকা — filesDir/recordings.json + অডিও ফাইল filesDir/recordings/ */
+object Recordings {
+    fun dir(ctx: Context): File = File(ctx.filesDir, "recordings").apply { mkdirs() }
+    fun file(ctx: Context, r: Recording): File = File(dir(ctx), r.fileName)
+
+    @Synchronized fun list(ctx: Context): List<Recording> {
+        val f = File(ctx.filesDir, "recordings.json")
+        if (!f.exists()) return emptyList()
+        return try {
+            val parsed = MiniJson.parse(f.readText()) as? List<*> ?: return emptyList()
+            parsed.mapNotNull { item ->
+                val m = item as? Map<*, *> ?: return@mapNotNull null
+                Recording(
+                    id = m["id"]?.toString() ?: return@mapNotNull null,
+                    name = m["name"]?.toString() ?: "",
+                    fileName = m["fileName"]?.toString() ?: return@mapNotNull null,
+                    source = m["source"]?.toString() ?: "recorded",
+                    createdAtMs = (m["createdAtMs"] as? Number)?.toLong() ?: 0,
+                    text = m["text"]?.toString() ?: "",
+                    voiceName = m["voiceName"]?.toString() ?: "",
+                    speed = (m["speed"] as? Number)?.toFloat() ?: 1.0f,
+                    pitch = (m["pitch"] as? Number)?.toFloat() ?: 1.0f
+                )
+            }.filter { file(ctx, it).exists() }
+        } catch (e: Exception) { emptyList() }
+    }
+
+    @Synchronized fun saveAll(ctx: Context, items: List<Recording>) {
+        val maps = items.map {
+            linkedMapOf<String, Any?>(
+                "id" to it.id, "name" to it.name, "fileName" to it.fileName,
+                "source" to it.source, "createdAtMs" to it.createdAtMs,
+                "text" to it.text, "voiceName" to it.voiceName,
+                "speed" to it.speed.toDouble(), "pitch" to it.pitch.toDouble()
+            )
+        }
+        File(ctx.filesDir, "recordings.json").writeText(MiniJson.stringify(maps))
+    }
+
+    @Synchronized fun add(ctx: Context, r: Recording) {
+        saveAll(ctx, list(ctx) + r)
+    }
+
+    @Synchronized fun delete(ctx: Context, r: Recording) {
+        try { file(ctx, r).delete() } catch (e: Exception) {}
+        saveAll(ctx, list(ctx).filter { it.id != r.id })
+    }
+
+    fun selected(ctx: Context): Recording? {
+        val id = Prefs.getString(ctx, Prefs.RECORDING_ID, "")
+        return list(ctx).firstOrNull { it.id == id } ?: list(ctx).firstOrNull()
+    }
+}

@@ -43,7 +43,10 @@ import java.util.Locale
 
 import android.graphics.Typeface
 import android.view.Gravity
+import android.view.WindowInsetsController
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.ProgressBar
 
 /**
@@ -63,11 +66,29 @@ class MainActivity : Activity() {
     private lateinit var kpiRemaining: TextView
     private lateinit var bulkProgressBar: ProgressBar
     private val tabScrolls = ArrayList<ScrollView>()
-    private val tabButtons = ArrayList<TextView>()
+    private val tabNavItems = ArrayList<Triple<LinearLayout, ImageView, TextView>>()
+    private val subPageScrolls = LinkedHashMap<SubPage, ScrollView>()
     private var currentTab = 0
+    private var activeSubPage: SubPage? = null
+    private var drawerOpen = false
+
+    private lateinit var drawerOverlay: FrameLayout
+    private lateinit var drawerScrim: View
+    private lateinit var drawerPanel: LinearLayout
+    private lateinit var drawerVoiceSub: TextView
+    private lateinit var subPageBar: LinearLayout
+    private lateinit var subPageTitle: TextView
+    private lateinit var activeVoicePill: TextView
+    private lateinit var historyChart: UiKit.MiniBarChartView
 
     private lateinit var progressText: TextView
     private lateinit var queueText: TextView
+    private lateinit var queueCardsBox: LinearLayout
+    private lateinit var queueChipRow: LinearLayout
+    private var queueSearchQuery = ""
+    private lateinit var aiChipRow: LinearLayout
+    private var aiSearchQuery = ""
+    private var aiLogFilter = 0 // 0=সব, 1=কলব্যাক দরকার, 2=সম্পন্ন
     private lateinit var logText: TextView
     private lateinit var recordingsBox: LinearLayout
     private lateinit var manualPhone: EditText
@@ -146,6 +167,17 @@ class MainActivity : Activity() {
         }
     }
 
+    enum class SubPage(val titleBn: String, val subtitleBn: String, val iconRes: Int) {
+        GEMINI_KEYS("Gemini API পুল ও স্ক্রিপ্ট", "একাধিক key, অটো ফলব্যাক ও AI স্ক্রিপ্ট", R.drawable.ic_ai),
+        INCOMING_AI("ইনকামিং AI সেটিংস", "অটো-রিসিভ, সময়সূচি ও কণ্ঠ নির্বাচন", R.drawable.ic_voice),
+        AI_LOGS("AI কল সারাংশ ও সার্চ", "সারাংশ, ফিল্টার ও এক-ট্যাপ SMS", R.drawable.ic_log),
+        VIP_DNC("VIP ও ব্লক লিস্ট (DNC)", "জরুরি বাইপাস, DNC ও SMS টেমপ্লেট", R.drawable.ic_shield),
+        SERVER_MODE("সার্ভার অর্ডার অটো মোড", "অর্ডার সিঙ্ক ও অটো কল", R.drawable.ic_server),
+        BACKUP_SAFETY("ব্যাকআপ, সেফটি ও থিম", "থিম, অটো-পজ ও নিরাপদ JSON ব্যাকআপ", R.drawable.ic_backup),
+        AUTO_UPDATE("অটো আপডেট", "GitHub রিলিজ ও সংস্করণ যাচাই", R.drawable.ic_update),
+        LIVE_LOG("লাইভ লগ", "সিস্টেম ইভেন্ট ও ডায়াগনস্টিকস", R.drawable.ic_log)
+    }
+
     companion object {
         private const val REQ_PERMS = 101
         private const val REQ_RECORD_AUDIO = 102
@@ -154,6 +186,10 @@ class MainActivity : Activity() {
         private const val REQ_IMPORT_FILE = 201
         private const val REQ_IMPORT_AUDIO = 202
         private const val REQ_EXPORT_CSV = 203
+        private const val REQ_EXPORT_BACKUP = 204
+        private const val REQ_IMPORT_BACKUP = 205
+        private const val STATE_TAB = "state_tab"
+        private const val STATE_SUB = "state_sub"
     }
 
     // ------------------------------------------------ UI সাহায্য (UiKit wrappers)
@@ -163,6 +199,19 @@ class MainActivity : Activity() {
     private fun card(parent: LinearLayout, title: String? = null, subtitle: String? = null): LinearLayout {
         val c = UiKit.card(this, parent)
         if (title != null) UiKit.cardTitle(this, c, title, subtitle)
+        return c
+    }
+
+    private fun cardVecIcon(
+        parent: LinearLayout,
+        iconRes: Int,
+        title: String,
+        subtitle: String? = null,
+        badgeBg: Int = UiKit.PRIMARY_SOFT,
+        badgeFg: Int = UiKit.BRAND
+    ): LinearLayout {
+        val c = UiKit.card(this, parent)
+        UiKit.cardHeaderIcon(this, c, iconRes, title, subtitle, badgeBg, badgeFg)
         return c
     }
 
@@ -224,79 +273,233 @@ class MainActivity : Activity() {
 
     private fun selectTab(index: Int) {
         currentTab = index.coerceIn(0, tabScrolls.lastIndex)
+        activeSubPage = null
+        if (::subPageBar.isInitialized) subPageBar.visibility = View.GONE
+        subPageScrolls.values.forEach { it.visibility = View.GONE }
         for (i in tabScrolls.indices) {
             val active = i == currentTab
             tabScrolls[i].visibility = if (active) View.VISIBLE else View.GONE
-            tabButtons.getOrNull(i)?.apply {
-                setTextColor(if (active) UiKit.BRAND else UiKit.TEXT_MUTED)
-                typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-                background = if (active) UiKit.rounded(UiKit.PRIMARY_SOFT, dp(16).toFloat())
-                             else null
+            tabNavItems.getOrNull(i)?.let { (wrap, iv, tv) ->
+                val tint = if (active) UiKit.BRAND else UiKit.TEXT_MUTED
+                iv.imageTintList = android.content.res.ColorStateList.valueOf(tint)
+                tv.setTextColor(tint)
+                tv.typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                wrap.background = if (active) UiKit.rounded(UiKit.PRIMARY_SOFT, dp(16).toFloat())
+                                  else null
             }
         }
+    }
+
+    private fun openSubPage(page: SubPage) {
+        closeDrawer()
+        activeSubPage = page
+        tabScrolls.forEach { it.visibility = View.GONE }
+        subPageScrolls.forEach { (p, sv) ->
+            sv.visibility = if (p == page) View.VISIBLE else View.GONE
+        }
+        if (::subPageBar.isInitialized) {
+            subPageBar.visibility = View.VISIBLE
+            subPageTitle.text = page.titleBn
+        }
+        // Subtle dim on bottom tabs while inside a drawer sub-page
+        tabNavItems.forEach { (wrap, iv, tv) ->
+            iv.imageTintList = android.content.res.ColorStateList.valueOf(UiKit.TEXT_MUTED)
+            tv.setTextColor(UiKit.TEXT_MUTED)
+            tv.typeface = Typeface.DEFAULT
+            wrap.background = null
+        }
+        when (page) {
+            SubPage.AI_LOGS -> refreshAiCallLogs()
+            SubPage.GEMINI_KEYS -> refreshGeminiKeys()
+            SubPage.VIP_DNC -> { refreshVipStatus(); refreshDncStatus() }
+            SubPage.LIVE_LOG -> refreshLog()
+            else -> {}
+        }
+    }
+
+    private fun openDrawer() {
+        if (!::drawerOverlay.isInitialized || drawerOpen) return
+        drawerOpen = true
+        updateActiveVoiceBadge()
+        drawerOverlay.visibility = View.VISIBLE
+        drawerScrim.alpha = 0f
+        drawerScrim.animate().alpha(1f).setDuration(200).start()
+        val w = dp(292).toFloat()
+        drawerPanel.translationX = -w
+        drawerPanel.animate().translationX(0f).setDuration(220).start()
+    }
+
+    private fun closeDrawer() {
+        if (!::drawerOverlay.isInitialized || !drawerOpen) return
+        drawerOpen = false
+        val w = dp(292).toFloat()
+        drawerScrim.animate().alpha(0f).setDuration(170).start()
+        drawerPanel.animate().translationX(-w).setDuration(190).withEndAction {
+            if (!drawerOpen) drawerOverlay.visibility = View.GONE
+        }.start()
+    }
+
+    private fun toggleDarkMode() {
+        val next = !Prefs.getBool(this, Prefs.DARK_MODE, false)
+        Prefs.putBool(this, Prefs.DARK_MODE, next)
+        recreate()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun applySystemBars(dark: Boolean) {
+        window.statusBarColor = UiKit.BRAND_DARK
+        window.navigationBarColor = UiKit.SURFACE
+        if (Build.VERSION.SDK_INT >= 30) {
+            val decor = window.peekDecorView() ?: return
+            decor.post {
+                try {
+                    val ctrl = window.insetsController ?: return@post
+                    ctrl.setSystemBarsAppearance(0, WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS)
+                    ctrl.setSystemBarsAppearance(
+                        if (dark) 0 else WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
+                        WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+                    )
+                } catch (_: Exception) {}
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        when {
+            drawerOpen -> closeDrawer()
+            activeSubPage != null -> selectTab(currentTab)
+            else -> super.onBackPressed()
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putInt(STATE_TAB, currentTab)
+        outState.putString(STATE_SUB, activeSubPage?.name)
     }
 
     // ------------------------------------------------ জীবনচক্র
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        val dark = Prefs.getBool(this, Prefs.DARK_MODE, false)
+        setTheme(if (dark) R.style.Theme_SimVoiceCall_Dark else R.style.Theme_SimVoiceCall)
+        UiKit.applyTheme(dark)
         super.onCreate(savedInstanceState)
         VoicePlayer.initTts(this) { refreshStatus() }
+
+        currentTab = savedInstanceState?.getInt(STATE_TAB, 0) ?: 0
+        val restoredSub = savedInstanceState?.getString(STATE_SUB)
+            ?.let { runCatching { SubPage.valueOf(it) }.getOrNull() }
+
+        val rootFrame = FrameLayout(this).apply {
+            setBackgroundColor(UiKit.BG_CANVAS)
+        }
 
         val shell = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(UiKit.BG_CANVAS)
             fitsSystemWindows = true
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
         }
 
-        // ---------- Gradient Header Bar
+        // ---------- Gradient Header Bar with Hamburger & Theme Toggle
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = UiKit.gradient(UiKit.BRAND_DARK, UiKit.BRAND_MID)
-            setPadding(dp(16), dp(14), dp(16), dp(14))
+            setPadding(dp(6), dp(10), dp(12), dp(10))
             elevation = dp(4).toFloat()
         }
-        val brandEmblem = TextView(this).apply {
-            text = "☎"
-            textSize = 20f
-            gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
-            background = UiKit.rounded(
-                Color.parseColor("#2AFFFFFF"),
-                dp(14).toFloat(),
-                Color.parseColor("#44BBF7D0"),
-                dp(1)
-            )
-            layoutParams = LinearLayout.LayoutParams(dp(42), dp(42)).apply {
-                setMargins(0, 0, dp(12), 0)
+        val menuBtn = FrameLayout(this).apply {
+            contentDescription = "মেনু খুলুন"
+            background = UiKit.rippleButton(Color.TRANSPARENT, Color.parseColor("#33FFFFFF"), dp(24).toFloat())
+            layoutParams = LinearLayout.LayoutParams(dp(48), dp(48)).apply {
+                setMargins(0, 0, dp(2), 0)
             }
+            addView(UiKit.iconView(this@MainActivity, R.drawable.ic_menu, 24, Color.WHITE).apply {
+                layoutParams = FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER)
+            })
+            setOnClickListener { openDrawer() }
         }
         val titleCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(dp(4), 0, dp(6), 0)
+            }
         }
         titleCol.addView(TextView(this).apply {
             text = "SIM Voice Call"
-            textSize = 20f
+            textSize = 18.5f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.WHITE)
         })
         titleCol.addView(TextView(this).apply {
-            text = "বাংলা অটো কল · Gemini AI ও ভয়েস ক্লোন"
-            textSize = 12f
+            text = "বাংলা অটো কল · AI ও ভয়েস ক্লোন"
+            textSize = 11.5f
             setTextColor(Color.parseColor("#BBF7D0"))
         })
+        val themeBtn = FrameLayout(this).apply {
+            contentDescription = if (dark) "লাইট মোড চালু করুন" else "ডার্ক মোড চালু করুন"
+            background = UiKit.rippleButton(Color.TRANSPARENT, Color.parseColor("#33FFFFFF"), dp(24).toFloat())
+            layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
+            addView(UiKit.iconView(
+                this@MainActivity,
+                if (dark) R.drawable.ic_sun else R.drawable.ic_theme,
+                21, Color.WHITE
+            ).apply {
+                layoutParams = FrameLayout.LayoutParams(dp(21), dp(21), Gravity.CENTER)
+            })
+            setOnClickListener { toggleDarkMode() }
+        }
         headerServicePill = UiKit.pill(
             this, "● বন্ধ",
             bgColor = Color.parseColor("#2AFFFFFF"),
             textColor = Color.WHITE
-        )
-        header.addView(brandEmblem)
+        ).apply {
+            textSize = 11f
+            setPadding(dp(9), dp(4), dp(9), dp(4))
+        }
+        header.addView(menuBtn)
         header.addView(titleCol)
+        header.addView(themeBtn)
         header.addView(headerServicePill)
         shell.addView(header)
 
-        // ---------- Tab Content Area
+        // ---------- Sub-page Back Header Bar (shown when inside a drawer page)
+        subPageBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            setBackgroundColor(UiKit.SURFACE)
+            setPadding(dp(6), dp(4), dp(14), dp(4))
+            elevation = dp(2).toFloat()
+        }
+        val backWrap = FrameLayout(this).apply {
+            contentDescription = "পিছনে যান"
+            background = UiKit.rippleButton(Color.TRANSPARENT, Color.parseColor("#2215803D"), dp(24).toFloat())
+            layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
+            addView(UiKit.iconView(this@MainActivity, R.drawable.ic_back, 22, UiKit.TEXT_PRIMARY).apply {
+                layoutParams = FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER)
+            })
+            setOnClickListener { selectTab(currentTab) }
+        }
+        subPageTitle = TextView(this).apply {
+            textSize = 15.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(UiKit.TEXT_PRIMARY)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(dp(4), 0, 0, 0)
+            }
+        }
+        subPageBar.addView(backWrap)
+        subPageBar.addView(subPageTitle)
+        shell.addView(subPageBar)
+
+        // ---------- Tab & Sub-page Content Area
         val frame = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
@@ -308,10 +511,19 @@ class MainActivity : Activity() {
         val (svVoice, tabVoice) = makeTabContainer()
         val (svQueue, tabQueue) = makeTabContainer()
         val (svDial, tabDial) = makeTabContainer()
-        val (svMore, tabMore) = makeTabContainer()
         tabScrolls.clear()
-        tabScrolls.addAll(listOf(svHome, svVoice, svQueue, svDial, svMore))
+        tabScrolls.addAll(listOf(svHome, svVoice, svQueue, svDial))
         tabScrolls.forEach { frame.addView(it) }
+
+        subPageScrolls.clear()
+        val subContents = LinkedHashMap<SubPage, LinearLayout>()
+        for (page in SubPage.values()) {
+            val (sv, body) = makeTabContainer()
+            sv.visibility = View.GONE
+            subPageScrolls[page] = sv
+            subContents[page] = body
+            frame.addView(sv)
+        }
 
         // ============================================================ TAB 1: হোম
         homeUpdateBanner = LinearLayout(this).apply {
@@ -347,8 +559,29 @@ class MainActivity : Activity() {
         }
         tabHome.addView(homeUpdateBanner)
 
-        val statusCard = cardIcon(
-            tabHome, "✓", "সিস্টেম অবস্থা",
+        // Tappable Active Voice Status Strip
+        activeVoicePill = TextView(this).apply {
+            text = "♪ সক্রিয় ভয়েস: বাংলা TTS  ·  AI: ফোনের TTS   ›"
+            textSize = 12.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(UiKit.PRIMARY_SOFT_TEXT)
+            gravity = Gravity.CENTER_VERTICAL
+            minHeight = dp(44)
+            background = UiKit.rippleButton(
+                UiKit.PRIMARY_SOFT, Color.parseColor("#2215803D"),
+                dp(14).toFloat(), UiKit.PRIMARY, dp(1)
+            )
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 0, 0, dp(12)) }
+            setOnClickListener { selectTab(1) }
+        }
+        tabHome.addView(activeVoicePill)
+
+        val statusCard = cardVecIcon(
+            tabHome, R.drawable.ic_shield, "সিস্টেম অবস্থা",
             "ডায়ালার, ভয়েস, অনুমতি ও API প্রস্তুতি",
             UiKit.PRIMARY_SOFT, UiKit.BRAND
         )
@@ -392,6 +625,45 @@ class MainActivity : Activity() {
         kpiMinutes = tvMin; kpiRemaining = tvRem
         kpiRow2.addView(tileMin); kpiRow2.addView(tileRem)
         tabHome.addView(kpiRow2)
+
+        // 7-Day Call Activity Chart Card
+        val chartCard = cardVecIcon(
+            tabHome, R.drawable.ic_log,
+            "গত ৭ দিনের কল ও উত্তর",
+            "প্রতিদিনের আউটগোয়িং কল, উত্তর ও ইনকামিং AI কল",
+            UiKit.TEAL_SOFT, UiKit.TEAL
+        )
+        val legendRow = UiKit.flowRow(this, chartCard)
+        fun legendDot(color: Int, text: String) {
+            val item = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { setMargins(0, 0, dp(14), 0) }
+            }
+            item.addView(View(this).apply {
+                background = UiKit.rounded(color, dp(5).toFloat())
+                layoutParams = LinearLayout.LayoutParams(dp(10), dp(10)).apply {
+                    setMargins(0, 0, dp(5), 0)
+                }
+            })
+            item.addView(TextView(this).apply {
+                this.text = text
+                textSize = 11.5f
+                setTextColor(UiKit.TEXT_MUTED)
+            })
+            legendRow.addView(item)
+        }
+        legendDot(UiKit.PRIMARY, "কল")
+        legendDot(UiKit.TEAL, "উত্তর")
+        legendDot(UiKit.CLONE_ACCENT, "AI কল")
+        historyChart = UiKit.MiniBarChartView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(148)
+            ).apply { setMargins(0, dp(6), 0, 0) }
+        }
+        chartCard.addView(historyChart)
 
         // Manual quick test call card
         val quickCard = cardIcon(
@@ -455,8 +727,8 @@ class MainActivity : Activity() {
         }
 
         // ============================================================ TAB 2: ভয়েস
-        val voiceModeCard = cardIcon(
-            tabVoice, "♪",
+        val voiceModeCard = cardVecIcon(
+            tabVoice, R.drawable.ic_voice,
             "ভয়েস মোড বাছাই",
             "সব কলের জন্য কোন ধরনের ভয়েস বাজবে তা এখান থেকে নির্ধারণ করুন।",
             UiKit.PRIMARY_SOFT, UiKit.BRAND
@@ -485,6 +757,7 @@ class MainActivity : Activity() {
         sourceGroup.setOnCheckedChangeListener { _, id ->
             Prefs.putString(this, Prefs.VOICE_SOURCE,
                 when (id) { 2 -> "REC"; 3 -> "AI"; 4 -> "HYBRID"; else -> "TTS" })
+            updateActiveVoiceBadge()
         }
         voiceModeCard.addView(sourceGroup)
         UiKit.divider(this, voiceModeCard)
@@ -706,7 +979,7 @@ class MainActivity : Activity() {
         }
 
         // ============================================================ TAB 3: কিউ
-        val qControlCard = cardIcon(tabQueue, "≡", "Bulk কিউ কন্ট্রোল ও প্রগ্রেস", null, UiKit.PRIMARY_SOFT, UiKit.BRAND)
+        val qControlCard = cardVecIcon(tabQueue, R.drawable.ic_queue, "Bulk কিউ কন্ট্রোল ও প্রগ্রেস", null, UiKit.PRIMARY_SOFT, UiKit.BRAND)
         bulkProgressBar = UiKit.progressBar(this, qControlCard)
         progressText = label(qControlCard, "", 13f, UiKit.TEXT_PRIMARY)
         dailyStatsText = label(qControlCard, "", 13f, UiKit.BRAND)
@@ -875,21 +1148,25 @@ class MainActivity : Activity() {
             }
         }
 
-        val listCard = cardIcon(tabQueue, "▤", "কিউ তালিকা ও রিপোর্ট", null, UiKit.PRIMARY_SOFT, UiKit.BRAND)
-        label(listCard, "ফিল্টার (mark অনুযায়ী):", 13f, UiKit.TEXT_MUTED)
-        spinner(listCard, listOf("সব", "উত্তর পেয়েছে", "উত্তর নেই", "ব্যস্ত",
-            "কেটে দিয়েছে", "ব্যর্থ", "জানা যায়নি (টাইমার)"), 0) { pos ->
-            queueFilter = when (pos) {
-                1 -> EntryStatus.ANSWERED
-                2 -> EntryStatus.NO_ANSWER
-                3 -> EntryStatus.BUSY
-                4 -> EntryStatus.REJECTED
-                5 -> EntryStatus.FAILED
-                6 -> EntryStatus.UNKNOWN
-                else -> null
-            }
+        val listCard = cardVecIcon(tabQueue, R.drawable.ic_queue, "কিউ তালিকা, সার্চ ও রিপোর্ট", "ফিল্টার বা সার্চ করে সরাসরি কল, SMS বা ব্লক করুন।", UiKit.PRIMARY_SOFT, UiKit.BRAND)
+        UiKit.searchBox(this, listCard, "নাম বা নম্বর খুঁজুন…") { q ->
+            queueSearchQuery = q.trim()
             refreshProgress()
         }
+        val chipScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, dp(2), 0, dp(6)) }
+        }
+        queueChipRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        chipScroll.addView(queueChipRow)
+        listCard.addView(chipScroll)
+        rebuildQueueChips()
         val expRow = UiKit.buttonRow(this, listCard)
         btn(expRow, "💾 CSV সেভ", UiKit.BtnStyle.TONAL, weight = 1f) {
             val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
@@ -940,11 +1217,13 @@ class MainActivity : Activity() {
             }
         }
         UiKit.divider(this, listCard)
-        queueText = label(listCard, "", 13f, UiKit.TEXT_PRIMARY)
+        queueCardsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        listCard.addView(queueCardsBox)
+        queueText = label(listCard, "", 12.5f, UiKit.TEXT_MUTED)
 
         // ============================================================ TAB 4: ডায়াল
-        val dialCard = cardIcon(
-            tabDial, "☎",
+        val dialCard = cardVecIcon(
+            tabDial, R.drawable.ic_dial,
             "ডায়ালপ্যাড",
             "999/112 জরুরি, শর্টকোড, ল্যান্ডলাইন ও মোবাইল — যেকোনো নম্বরে কল যাবে।",
             UiKit.TEAL_SOFT, UiKit.TEAL
@@ -1038,9 +1317,9 @@ class MainActivity : Activity() {
             setMargins(0, dp(12), 0, dp(4))
         }
 
-        // ============================================================ TAB 5: আরও
-        val serverCard = cardIcon(
-            tabMore, "⇄",
+        // ============================================================ DRAWER SUB-PAGES
+        val serverCard = cardVecIcon(
+            subContents.getValue(SubPage.SERVER_MODE), R.drawable.ic_server,
             "সার্ভার অর্ডার অটো মোড",
             "pending/no_response অর্ডার এনে কল করে। অটো-কনফার্ম হয় না — শুধু ম্যানুয়াল বাটনে কনফার্ম।",
             UiKit.INFO_BG, UiKit.INFO_TEXT
@@ -1074,8 +1353,8 @@ class MainActivity : Activity() {
         }
         btn(serverCard, "শেষ অর্ডার ম্যানুয়াল কনফার্ম", UiKit.BtnStyle.OUTLINE) { manualConfirm() }
 
-        val geminiCard = cardIcon(
-            tabMore, "✦",
+        val geminiCard = cardVecIcon(
+            subContents.getValue(SubPage.GEMINI_KEYS), R.drawable.ic_ai,
             "Gemini AI ও বাল্ক API Key পুল",
             "একাধিক API key দিন — কোনোটিতে কোটা শেষ/429 হলে স্বয়ংক্রিয়ভাবে পরের key ও flash মডেলে চলে যাবে। সব key Keystore-এ এনক্রিপ্টেড থাকে।",
             UiKit.TEAL_SOFT, UiKit.TEAL
@@ -1134,8 +1413,8 @@ class MainActivity : Activity() {
         btn(gActRow, "লেখা সুন্দর করুন", UiKit.BtnStyle.TONAL, weight = 1f) { geminiScript(improve = true) }
         btn(geminiCard, "✨ Gemini TTS ভয়েস বানিয়ে সেভ", UiKit.BtnStyle.PRIMARY) { geminiTts() }
 
-        val aiIncomingCard = cardIcon(
-            tabMore, "🤖",
+        val aiIncomingCard = cardVecIcon(
+            subContents.getValue(SubPage.INCOMING_AI), R.drawable.ic_voice,
             "ইনকামিং কল AI অ্যাসিস্ট্যান্ট (Gemini)",
             "কেউ কল করলে Gemini নিজে বাংলায় কথা বলবে ও সারাংশ রাখবে। (স্পিকার→মাইক ব্রিজ; ডিফল্ট ডায়ালার ও মাইক অনুমতি লাগবে।)",
             UiKit.CLONE_SOFT, UiKit.CLONE_TEXT
@@ -1213,6 +1492,7 @@ class MainActivity : Activity() {
                 else -> "DEVICE_TTS"
             }
             Prefs.putString(this, Prefs.AI_VOICE_MODE, mode)
+            updateActiveVoiceBadge()
             if (mode == "ELEVENLABS" &&
                 (!SecureStore.hasElevenKey(this) || Prefs.getString(this, Prefs.ELEVEN_VOICE_ID, "").isBlank())) {
                 toast("ElevenLabs কণ্ঠ চালু করতে 'ভয়েস' ট্যাবে API key ও Voice ID সেভ করুন")
@@ -1271,11 +1551,66 @@ class MainActivity : Activity() {
                 requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_AI_RECORD_AUDIO)
             }
         }
+        // Quick link buttons from Incoming AI settings to Logs & VIP sub-pages
         UiKit.divider(this, aiIncomingCard)
-        label(aiIncomingCard, "VIP / জরুরি বাইপাস নম্বর (AI ধরবে না, সরাসরি রিং হবে):", 13f, UiKit.TEXT_MUTED)
-        vipPasteField = field(aiIncomingCard, "VIP নম্বর (লাইন/কমা)")
+        val aiShortcutRow = UiKit.buttonRow(this, aiIncomingCard)
+        btn(aiShortcutRow, "AI কল সারাংশ দেখুন", UiKit.BtnStyle.TONAL, weight = 1f) {
+            openSubPage(SubPage.AI_LOGS)
+        }
+        btn(aiShortcutRow, "VIP বাইপাস লিস্ট", UiKit.BtnStyle.OUTLINE, weight = 1f) {
+            openSubPage(SubPage.VIP_DNC)
+        }
+
+        // Dedicated Sub-page: AI_LOGS (with Search + Filter Chips)
+        val aiLogsCard = cardVecIcon(
+            subContents.getValue(SubPage.AI_LOGS), R.drawable.ic_log,
+            "ইনকামিং AI কল সারাংশ ও সার্চ",
+            "সারাংশে ট্যাপ করলে পুরো কথোপকথন দেখা যাবে।",
+            UiKit.CLONE_SOFT, UiKit.CLONE_TEXT
+        )
+        UiKit.searchBox(this, aiLogsCard, "কলার, নম্বর বা বিষয় খুঁজুন…") { q ->
+            aiSearchQuery = q.trim()
+            refreshAiCallLogs()
+        }
+        val aiChipScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, dp(2), 0, dp(6)) }
+        }
+        aiChipRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        aiChipScroll.addView(aiChipRow)
+        aiLogsCard.addView(aiChipScroll)
+        rebuildAiChips()
+        val aiLogHead = UiKit.buttonRow(this, aiLogsCard)
+        label(aiLogHead, "সারাংশ তালিকা:", 13.5f, UiKit.BRAND).apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        btn(aiLogHead, "সব মুছুন", UiKit.BtnStyle.DANGER_SOFT) {
+            confirm("সব AI কল সারাংশ মুছে ফেলা হবে। নিশ্চিত?") {
+                AiCallLogStore.clear(this)
+                refreshAiCallLogs()
+                toast("AI কল সারাংশ মুছে ফেলা হয়েছে")
+            }
+        }
+        aiLogsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        aiLogsCard.addView(aiLogsBox)
+
+        // Dedicated Sub-page: VIP_DNC
+        val vipCard = cardVecIcon(
+            subContents.getValue(SubPage.VIP_DNC), R.drawable.ic_shield,
+            "VIP / জরুরি বাইপাস নম্বর",
+            "এই নম্বরগুলো থেকে কল এলে AI ধরবে না — সরাসরি আপনার ফোনে রিং হবে।",
+            UiKit.PRIMARY_SOFT, UiKit.BRAND
+        )
+        vipPasteField = field(vipCard, "VIP নম্বর (লাইন/কমা)")
         vipPasteField.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
-        val vipRow = UiKit.buttonRow(this, aiIncomingCard)
+        val vipRow = UiKit.buttonRow(this, vipCard)
         btn(vipRow, "VIP যোগ", UiKit.BtnStyle.TONAL, weight = 1f) {
             val txt = vipPasteField.text.toString()
             if (txt.isBlank()) { toast("নম্বর লিখুন"); return@btn }
@@ -1285,24 +1620,10 @@ class MainActivity : Activity() {
             refreshVipStatus()
         }
         btn(vipRow, "দেখুন / মুছুন", UiKit.BtnStyle.OUTLINE, weight = 1f) { manageVipDialog() }
-        vipStatusText = label(aiIncomingCard, "", 13f, UiKit.TEXT_MUTED)
+        vipStatusText = label(vipCard, "", 13f, UiKit.TEXT_MUTED)
 
-        UiKit.divider(this, aiIncomingCard)
-        val aiLogHead = UiKit.buttonRow(this, aiIncomingCard)
-        label(aiLogHead, "সাম্প্রতিক AI কল সারাংশ:", 14f, UiKit.BRAND).apply {
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            typeface = Typeface.DEFAULT_BOLD
-        }
-        btn(aiLogHead, "মুছুন", UiKit.BtnStyle.DANGER_SOFT) {
-            AiCallLogStore.clear(this)
-            refreshAiCallLogs()
-            toast("AI কল সারাংশ মুছে ফেলা হয়েছে")
-        }
-        aiLogsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        aiIncomingCard.addView(aiLogsBox)
-
-        val dncCard = cardIcon(
-            tabMore, "⊘",
+        val dncCard = cardVecIcon(
+            subContents.getValue(SubPage.VIP_DNC), R.drawable.ic_shield,
             "Do Not Call (ব্লক লিস্ট) ও SMS",
             "ব্লক লিস্টের নম্বরে Bulk কিউ বা সার্ভার অটো কল যাবে না।",
             UiKit.DANGER_SOFT, UiKit.DANGER_TEXT
@@ -1331,7 +1652,70 @@ class MainActivity : Activity() {
             toast("SMS টেমপ্লেট সেভ হয়েছে")
         }
 
-        val updCard = cardIcon(tabMore, "↻", "অটো আপডেট", null, UiKit.INFO_BG, UiKit.INFO_TEXT)
+        // Dedicated Sub-page: BACKUP_SAFETY
+        val safetyBody = subContents.getValue(SubPage.BACKUP_SAFETY)
+        val themeCard = cardVecIcon(
+            safetyBody,
+            if (dark) R.drawable.ic_sun else R.drawable.ic_theme,
+            "থিম ও প্রদর্শন (Executive UI)",
+            "চোখের আরামের জন্য ডার্ক অথবা লাইট মোড বাছাই করুন।",
+            UiKit.PRIMARY_SOFT, UiKit.BRAND
+        )
+        btn(
+            themeCard,
+            if (dark) "লাইট মোডে যান" else "ডার্ক মোড চালু করুন",
+            UiKit.BtnStyle.TONAL
+        ) { toggleDarkMode() }
+
+        val guardCard = cardVecIcon(
+            safetyBody, R.drawable.ic_shield,
+            "অটো-পজ সেফটি গার্ড",
+            "SIM ব্যালেন্স শেষ বা নেটওয়ার্ক সমস্যায় টানা কল ব্যর্থ হলে কিউ স্বয়ংক্রিয়ভাবে বিরতিতে যাবে ও নোটিফিকেশন দেবে।",
+            UiKit.WARN_BG, UiKit.WARN_TEXT
+        )
+        label(guardCard, "টানা কয়টি ব্যর্থ হলে অটো-বিরতি:", 13f, UiKit.TEXT_MUTED)
+        val autoPauseOptions = listOf(0, 3, 5, 10)
+        val autoPauseLabels = listOf("বন্ধ (অটো-বিরতি নয়)", "৩টি টানা ব্যর্থ", "৫টি টানা ব্যর্থ (প্রস্তাবিত)", "১০টি টানা ব্যর্থ")
+        val savedLimit = Prefs.getInt(this, Prefs.AUTO_PAUSE_FAIL_LIMIT, 5)
+        val savedPauseIdx = autoPauseOptions.indexOf(savedLimit).takeIf { it >= 0 } ?: 2
+        spinner(guardCard, autoPauseLabels, savedPauseIdx) { pos ->
+            Prefs.putInt(this, Prefs.AUTO_PAUSE_FAIL_LIMIT, autoPauseOptions[pos])
+        }
+
+        val backupCard = cardVecIcon(
+            safetyBody, R.drawable.ic_backup,
+            "নিরাপদ JSON ব্যাকআপ ও রিস্টোর",
+            "টেমপ্লেট, ক্যাম্পেইন প্রোফাইল, VIP ও DNC লিস্ট ব্যাকআপ রাখুন। নিরাপত্তার জন্য কোনো API Key ব্যাকআপে রাখা হয় না।",
+            UiKit.INFO_BG, UiKit.INFO_TEXT
+        )
+        backupCard.addView(UiKit.pill(
+            this, "API key সমূহ এনক্রিপ্টেড থাকে ও ব্যাকআপে যায় না",
+            bgColor = UiKit.PRIMARY_SOFT, textColor = UiKit.PRIMARY_SOFT_TEXT
+        ).apply {
+            textSize = 11f
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 0, 0, dp(8)) }
+        })
+        val bkpRow = UiKit.buttonRow(this, backupCard)
+        btn(bkpRow, "ব্যাকআপ সেভ (JSON)", UiKit.BtnStyle.PRIMARY, weight = 1f) {
+            val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                type = "application/json"
+                putExtra(Intent.EXTRA_TITLE, "sim-voice-call-backup.json")
+                addCategory(Intent.CATEGORY_OPENABLE)
+            }
+            startActivityForResult(intent, REQ_EXPORT_BACKUP)
+        }
+        btn(bkpRow, "ব্যাকআপ রিস্টোর", UiKit.BtnStyle.OUTLINE, weight = 1f) {
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                type = "*/*"
+                putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/json", "text/plain"))
+                addCategory(Intent.CATEGORY_OPENABLE)
+            }
+            startActivityForResult(intent, REQ_IMPORT_BACKUP)
+        }
+
+        val updCard = cardVecIcon(subContents.getValue(SubPage.AUTO_UPDATE), R.drawable.ic_update, "অটো আপডেট", null, UiKit.INFO_BG, UiKit.INFO_TEXT)
         updateText = label(
             updCard,
             "বর্তমান সংস্করণ: v${Updater.currentVersionName(this)} (code ${Updater.currentVersionCode(this)})" +
@@ -1342,7 +1726,7 @@ class MainActivity : Activity() {
         btn(updBtnRow, "↻ আপডেট চেক", UiKit.BtnStyle.PRIMARY, weight = 1f) { checkUpdate(manual = true) }
         btn(updBtnRow, "GitHub রিলিজ পেজ", UiKit.BtnStyle.OUTLINE, weight = 1f) { Updater.openReleasesPage(this) }
 
-        val logCard = cardIcon(tabMore, ">_", "লাইভ লগ", null, UiKit.PRIMARY_SOFT, UiKit.BRAND)
+        val logCard = cardVecIcon(subContents.getValue(SubPage.LIVE_LOG), R.drawable.ic_log, "লাইভ লগ", null, UiKit.PRIMARY_SOFT, UiKit.BRAND)
         val consoleBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = UiKit.rounded(UiKit.CONSOLE_BG, dp(12).toFloat())
@@ -1357,7 +1741,7 @@ class MainActivity : Activity() {
         consoleBox.addView(logText)
         logCard.addView(consoleBox)
 
-        // ---------- Bottom Navigation Bar
+        // ---------- 4-Tab Vector Bottom Navigation Bar
         val navDivider = View(this).apply {
             setBackgroundColor(UiKit.BORDER)
             layoutParams = LinearLayout.LayoutParams(
@@ -1369,31 +1753,212 @@ class MainActivity : Activity() {
         val bottomNav = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setBackgroundColor(UiKit.SURFACE)
-            setPadding(dp(6), dp(6), dp(6), dp(8))
+            setPadding(dp(8), dp(6), dp(8), dp(8))
             gravity = Gravity.CENTER_VERTICAL
             elevation = dp(4).toFloat()
         }
-        val navSpecs = listOf("⌂\nহোম", "♪\nভয়েস", "≡\nকিউ", "☎\nডায়াল", "⋯\nআরও")
-        tabButtons.clear()
-        navSpecs.forEachIndexed { idx, labelTxt ->
-            val tv = TextView(this).apply {
-                text = labelTxt
-                textSize = 12f
+        val navSpecs = listOf(
+            "হোম" to R.drawable.ic_home,
+            "ভয়েস" to R.drawable.ic_voice,
+            "কিউ" to R.drawable.ic_queue,
+            "ডায়াল" to R.drawable.ic_dial
+        )
+        tabNavItems.clear()
+        navSpecs.forEachIndexed { idx, (labelTxt, iconRes) ->
+            val wrap = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
-                minHeight = dp(52)
-                setPadding(dp(4), dp(7), dp(4), dp(7))
+                minimumHeight = dp(52)
+                setPadding(dp(4), dp(6), dp(4), dp(6))
+                contentDescription = labelTxt
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    setMargins(dp(3), 0, dp(3), 0)
+                    setMargins(dp(4), 0, dp(4), 0)
                 }
                 setOnClickListener { selectTab(idx) }
             }
-            tabButtons.add(tv)
-            bottomNav.addView(tv)
+            val iv = UiKit.iconView(this, iconRes, 21, UiKit.TEXT_MUTED)
+            val tv = TextView(this).apply {
+                text = labelTxt
+                textSize = 11.5f
+                gravity = Gravity.CENTER
+                setPadding(0, dp(2), 0, 0)
+            }
+            wrap.addView(iv)
+            wrap.addView(tv)
+            tabNavItems.add(Triple(wrap, iv, tv))
+            bottomNav.addView(wrap)
         }
         shell.addView(bottomNav)
+        rootFrame.addView(shell)
 
-        setContentView(shell)
-        selectTab(0)
+        // ---------- Animated Slide-out Hamburger Drawer Overlay
+        drawerOverlay = FrameLayout(this).apply {
+            visibility = View.GONE
+            fitsSystemWindows = true
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        }
+        drawerScrim = View(this).apply {
+            setBackgroundColor(Color.parseColor("#88000000"))
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+            setOnClickListener { closeDrawer() }
+        }
+        drawerPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(UiKit.SURFACE)
+            elevation = dp(12).toFloat()
+            layoutParams = FrameLayout.LayoutParams(
+                dp(292),
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                Gravity.START
+            )
+        }
+        // Drawer Header
+        val drawerHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = UiKit.gradient(UiKit.BRAND_DARK, UiKit.BRAND_MID)
+            setPadding(dp(18), dp(22), dp(10), dp(16))
+        }
+        val dhTop = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val dhBrand = LinearLayout(this).apply {
+            gravity = Gravity.CENTER
+            background = UiKit.rounded(Color.parseColor("#2AFFFFFF"), dp(12).toFloat())
+            layoutParams = LinearLayout.LayoutParams(dp(42), dp(42)).apply {
+                setMargins(0, 0, dp(12), 0)
+            }
+            addView(UiKit.iconView(this@MainActivity, R.drawable.ic_voice, 22, Color.WHITE))
+        }
+        val dhTitleCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        dhTitleCol.addView(TextView(this).apply {
+            text = "SIM Voice Call"
+            textSize = 17f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+        })
+        dhTitleCol.addView(TextView(this).apply {
+            text = "সংস্করণ v${Updater.currentVersionName(this@MainActivity)}"
+            textSize = 12f
+            setTextColor(Color.parseColor("#BBF7D0"))
+        })
+        val closeWrap = FrameLayout(this).apply {
+            contentDescription = "মেনু বন্ধ করুন"
+            background = UiKit.rippleButton(Color.TRANSPARENT, Color.parseColor("#33FFFFFF"), dp(24).toFloat())
+            layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
+            addView(UiKit.iconView(this@MainActivity, R.drawable.ic_close, 20, Color.WHITE).apply {
+                layoutParams = FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER)
+            })
+            setOnClickListener { closeDrawer() }
+        }
+        dhTop.addView(dhBrand)
+        dhTop.addView(dhTitleCol)
+        dhTop.addView(closeWrap)
+        drawerHeader.addView(dhTop)
+        drawerVoiceSub = TextView(this).apply {
+            text = "ভয়েস: বাংলা TTS"
+            textSize = 11.5f
+            setTextColor(Color.parseColor("#DCFCE7"))
+            setPadding(0, dp(12), 0, 0)
+        }
+        drawerHeader.addView(drawerVoiceSub)
+        drawerPanel.addView(drawerHeader)
+
+        // Drawer Scrollable Menu List
+        val drawerScroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
+            )
+        }
+        val drawerItemsBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+        }
+        fun addDrawerRow(iconRes: Int, title: String, subtitle: String, onClick: () -> Unit) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                minimumHeight = dp(52)
+                background = UiKit.rippleButton(Color.TRANSPARENT, Color.parseColor("#2215803D"), dp(12).toFloat())
+                setPadding(dp(12), dp(8), dp(10), dp(8))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { setMargins(0, dp(1), 0, dp(1)) }
+                setOnClickListener { onClick() }
+            }
+            val iconBg = LinearLayout(this).apply {
+                gravity = Gravity.CENTER
+                background = UiKit.rounded(UiKit.PRIMARY_SOFT, dp(10).toFloat())
+                layoutParams = LinearLayout.LayoutParams(dp(36), dp(36)).apply {
+                    setMargins(0, 0, dp(12), 0)
+                }
+                addView(UiKit.iconView(this@MainActivity, iconRes, 19, UiKit.BRAND))
+            }
+            val col = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            col.addView(TextView(this).apply {
+                text = title
+                textSize = 14f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(UiKit.TEXT_PRIMARY)
+            })
+            col.addView(TextView(this).apply {
+                text = subtitle
+                textSize = 11f
+                setTextColor(UiKit.TEXT_MUTED)
+            })
+            row.addView(iconBg)
+            row.addView(col)
+            drawerItemsBox.addView(row)
+        }
+        for (page in SubPage.values()) {
+            addDrawerRow(page.iconRes, page.titleBn, page.subtitleBn) { openSubPage(page) }
+        }
+        drawerScroll.addView(drawerItemsBox)
+        drawerPanel.addView(drawerScroll)
+
+        // Drawer Footer Theme Toggle
+        UiKit.divider(this, drawerPanel, marginVerticalDp = 0)
+        val drawerThemeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(54)
+            background = UiKit.rippleButton(Color.TRANSPARENT, Color.parseColor("#2215803D"), 0f)
+            setPadding(dp(18), dp(8), dp(18), dp(12))
+            setOnClickListener { toggleDarkMode() }
+        }
+        drawerThemeRow.addView(UiKit.iconView(
+            this, if (dark) R.drawable.ic_sun else R.drawable.ic_theme, 20, UiKit.BRAND
+        ))
+        drawerThemeRow.addView(TextView(this).apply {
+            text = if (dark) "লাইট মোড চালু করুন" else "ডার্ক মোড চালু করুন"
+            textSize = 13.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(UiKit.TEXT_PRIMARY)
+            setPadding(dp(12), 0, 0, 0)
+        })
+        drawerPanel.addView(drawerThemeRow)
+
+        drawerOverlay.addView(drawerScrim)
+        drawerOverlay.addView(drawerPanel)
+        rootFrame.addView(drawerOverlay)
+
+        setContentView(rootFrame)
+        applySystemBars(dark)
+        if (restoredSub != null) openSubPage(restoredSub) else selectTab(currentTab)
         handleDialIntent(intent)
         refreshRecordings()
         refreshVoiceList()
@@ -1410,6 +1975,7 @@ class MainActivity : Activity() {
         refreshProgress()
         refreshLog()
         refreshAiCallLogs()
+        updateActiveVoiceBadge()
         FollowUpScheduler.scheduleNext(this)
     }
 
@@ -1445,6 +2011,7 @@ class MainActivity : Activity() {
         refreshRecordings()
         refreshAiCallLogs()
         refreshSimList()
+        updateActiveVoiceBadge()
         val now = System.currentTimeMillis()
         val stale = lastUpdateCheckMs == 0L || lastUpdateCheckFailed || (now - lastUpdateCheckMs) > 10 * 60_000L
         val pending = pendingUpdate
@@ -1569,7 +2136,77 @@ class MainActivity : Activity() {
         row(fsiOk, if (fsiOk) "লক-স্ক্রিন কল UI চালু" else "ফুল-স্ক্রিন কল UI বন্ধ", "চালু করুন") { requestFullScreenIntent() }
         row(batOk, if (batOk) "ব্যাটারি ছাড় চালু আছে" else "ব্যাটারি সীমাবদ্ধ (লক অবস্থায় বন্ধ হতে পারে)", "ছাড় দিন") { requestBatteryExemption() }
         row(netOk, if (netOk) "ইন্টারনেট সংযোগ ঠিক আছে" else "ইন্টারনেট নেই (AI অফলাইন ফলব্যাক চলবে)")
-        row(keyCount > 0, if (keyCount > 0) "Gemini API Key সক্রিয়: ${keyCount}টি" else "Gemini API Key নেই (পুলে যোগ করুন)", "যোগ") { selectTab(4) }
+        row(keyCount > 0, if (keyCount > 0) "Gemini API Key সক্রিয়: ${keyCount}টি" else "Gemini API Key নেই (পুলে যোগ করুন)", "যোগ") { openSubPage(SubPage.GEMINI_KEYS) }
+    }
+
+    private fun updateActiveVoiceBadge() {
+        val outLabel = when (Prefs.getString(this, Prefs.VOICE_SOURCE, "TTS")) {
+            "REC" -> Recordings.selected(this)?.name?.take(18)?.let { "রেকর্ড: $it" } ?: "রেকর্ডিং"
+            "AI" -> {
+                val sel = Recordings.selected(this)
+                when (sel?.source) {
+                    "elevenlabs" -> "ক্লোন AI: ${sel.name.take(14)}"
+                    "gemini-tts" -> "Gemini: ${sel.name.take(14)}"
+                    else -> "AI ভয়েস"
+                }
+            }
+            "HYBRID" -> "হাইব্রিড (TTS + রেকর্ড)"
+            else -> "বাংলা TTS"
+        }
+        val aiLabel = when (Prefs.getString(this, Prefs.AI_VOICE_MODE, "DEVICE_TTS")) {
+            "GEMINI_TTS" -> "Gemini ভয়েস"
+            "ELEVENLABS" -> "ElevenLabs ক্লোন"
+            else -> "ফোনের TTS"
+        }
+        if (::activeVoicePill.isInitialized) {
+            activeVoicePill.text = "♪ সক্রিয়: $outLabel  ·  AI: $aiLabel   ›"
+        }
+        if (::drawerVoiceSub.isInitialized) {
+            drawerVoiceSub.text = "সক্রিয়: $outLabel · AI: $aiLabel"
+        }
+    }
+
+    private fun rebuildQueueChips() {
+        if (!::queueChipRow.isInitialized) return
+        queueChipRow.removeAllViews()
+        val options: List<Pair<String, EntryStatus?>> = listOf(
+            "সব" to null,
+            "বাকি" to EntryStatus.PENDING,
+            "উত্তর" to EntryStatus.ANSWERED,
+            "নেই" to EntryStatus.NO_ANSWER,
+            "ব্যস্ত" to EntryStatus.BUSY,
+            "কেটেছে" to EntryStatus.REJECTED,
+            "ব্যর্থ" to EntryStatus.FAILED,
+            "অজানা" to EntryStatus.UNKNOWN
+        )
+        for ((labelTxt, statusVal) in options) {
+            queueChipRow.addView(UiKit.filterChip(this, labelTxt, queueFilter == statusVal) {
+                queueFilter = statusVal
+                rebuildQueueChips()
+                refreshProgress()
+            })
+        }
+    }
+
+    private fun rebuildAiChips() {
+        if (!::aiChipRow.isInitialized) return
+        aiChipRow.removeAllViews()
+        val options = listOf("সব" to 0, "কলব্যাক দরকার" to 1, "সম্পন্ন" to 2)
+        for ((labelTxt, code) in options) {
+            aiChipRow.addView(UiKit.filterChip(this, labelTxt, aiLogFilter == code) {
+                aiLogFilter = code
+                rebuildAiChips()
+                refreshAiCallLogs()
+            })
+        }
+    }
+
+    private fun quickBlockNumber(phone: String) {
+        confirm("$phone নম্বরটি ব্লক লিস্টে (DNC) যোগ করবেন?") {
+            DncStore.addText(this, phone)
+            refreshDncStatus()
+            toast("ব্লক লিস্টে যোগ হয়েছে: $phone")
+        }
     }
 
     private fun refreshProgress() {
@@ -1608,21 +2245,114 @@ class MainActivity : Activity() {
             " · সার্ভিস: $service\n" +
             "ফলো-আপ নির্ধারিত: ${scheduled.size}টি" +
             if (nextDue != null) " · পরেরটা ${fmt.format(Date(nextDue))}" else ""
-        val shown = if (queueFilter == null) entries
-                    else entries.filter { it.status == queueFilter }
-        val lines = shown.take(100).map { e ->
-            val follow = if (e.followUpAtMs > 0 && e.followUpRoundsDone < maxRounds)
-                " · আবার ${fmt.format(Date(e.followUpAtMs))}" else ""
-            val dur = if (e.durationSec > 0) " · ${e.durationSec}s" else ""
-            val last = if (e.lastCallAtMs > 0) " · ${fmt.format(Date(e.lastCallAtMs))}" else ""
-            "• ${e.name.ifBlank { "-" }}  ${e.phone} — ${statusBn(e.status)}" +
-                " (${e.attempts})$dur$last$follow"
+        if (::historyChart.isInitialized) {
+            historyChart.setData(DailyHistoryStore.last7Days(this))
+        }
+        val query = queueSearchQuery.lowercase(Locale.getDefault())
+        val shown = entries.filter { e ->
+            val matchFilter = queueFilter == null || e.status == queueFilter
+            val matchSearch = query.isEmpty() ||
+                e.name.lowercase(Locale.getDefault()).contains(query) ||
+                e.phone.contains(query)
+            matchFilter && matchSearch
+        }
+        if (::queueCardsBox.isInitialized) {
+            queueCardsBox.removeAllViews()
+            shown.take(40).forEach { e ->
+                val (badgeBg, badgeFg) = when (e.status) {
+                    EntryStatus.ANSWERED -> UiKit.PRIMARY_SOFT to UiKit.PRIMARY_SOFT_TEXT
+                    EntryStatus.CALLING -> UiKit.INFO_BG to UiKit.INFO_TEXT
+                    EntryStatus.NO_ANSWER, EntryStatus.BUSY, EntryStatus.REJECTED -> UiKit.WARN_BG to UiKit.WARN_TEXT
+                    EntryStatus.FAILED -> UiKit.DANGER_SOFT to UiKit.DANGER_TEXT
+                    else -> UiKit.SURFACE to UiKit.TEXT_MUTED
+                }
+                val itemCard = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    background = UiKit.rounded(UiKit.SURFACE_SUBTLE, dp(14).toFloat(), UiKit.BORDER, dp(1))
+                    setPadding(dp(12), dp(10), dp(12), dp(8))
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { setMargins(0, dp(3), 0, dp(4)) }
+                }
+                val topRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                val nameCol = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                nameCol.addView(TextView(this).apply {
+                    text = e.name.ifBlank { e.phone }
+                    textSize = 14f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(UiKit.TEXT_PRIMARY)
+                })
+                if (e.name.isNotBlank()) {
+                    nameCol.addView(TextView(this).apply {
+                        text = e.phone
+                        textSize = 12f
+                        setTextColor(UiKit.TEXT_MUTED)
+                    })
+                }
+                topRow.addView(nameCol)
+                topRow.addView(UiKit.pill(this, statusBn(e.status), badgeBg, badgeFg).apply {
+                    textSize = 11f
+                    setPadding(dp(8), dp(4), dp(8), dp(4))
+                })
+                itemCard.addView(topRow)
+
+                val meta = ArrayList<String>()
+                meta.add("চেষ্টা: ${e.attempts}")
+                if (e.durationSec > 0) meta.add("${e.durationSec}সে.")
+                if (e.lastCallAtMs > 0) meta.add(fmt.format(Date(e.lastCallAtMs)))
+                if (e.followUpAtMs > 0 && e.followUpRoundsDone < maxRounds) {
+                    meta.add("ফলো-আপ ${fmt.format(Date(e.followUpAtMs))}")
+                }
+                itemCard.addView(TextView(this).apply {
+                    text = meta.joinToString(" · ")
+                    textSize = 11.5f
+                    setTextColor(UiKit.TEXT_MUTED)
+                    setPadding(0, dp(3), 0, dp(4))
+                })
+
+                val actRow = UiKit.buttonRow(this, itemCard)
+                btn(actRow, "কল", UiKit.BtnStyle.TONAL, weight = 1f) {
+                    if (!ensureCallPermissions()) return@btn
+                    if (!CallEngine.placeManualCall(this, e.phone)) {
+                        toast("কল শুরু করা যায়নি")
+                    }
+                }.apply {
+                    textSize = 12f
+                    minHeight = dp(40)
+                    minimumHeight = dp(40)
+                    setPadding(dp(6), dp(4), dp(6), dp(4))
+                }
+                btn(actRow, "SMS", UiKit.BtnStyle.OUTLINE, weight = 1f) {
+                    openSmsApp(e.phone, e.name)
+                }.apply {
+                    textSize = 12f
+                    minHeight = dp(40)
+                    minimumHeight = dp(40)
+                    setPadding(dp(6), dp(4), dp(6), dp(4))
+                }
+                btn(actRow, "ব্লক", UiKit.BtnStyle.DANGER_SOFT, weight = 1f) {
+                    quickBlockNumber(e.phone)
+                }.apply {
+                    textSize = 12f
+                    minHeight = dp(40)
+                    minimumHeight = dp(40)
+                    setPadding(dp(6), dp(4), dp(6), dp(4))
+                }
+                queueCardsBox.addView(itemCard)
+            }
         }
         queueText.text = when {
-            entries.isEmpty() -> "কিউ খালি — উপরে নম্বর পেস্ট করুন বা CSV যোগ করুন"
-            shown.isEmpty() -> "এই ফিল্টারে কোনো নম্বর নেই"
-            else -> lines.joinToString("\n") +
-                if (shown.size > 100) "\n… আরও ${shown.size - 100}টি" else ""
+            entries.isEmpty() -> "কিউ খালি — উপরে নম্বর পেস্ট করুন বা CSV যোগ করুন।"
+            shown.isEmpty() -> "এই ফিল্টার বা সার্চে কোনো নম্বর পাওয়া যায়নি।"
+            shown.size > 40 -> "প্রথম ৪০টি দেখানো হচ্ছে (মোট ${shown.size}টি) — খুঁজতে উপরের সার্চ বক্স ব্যবহার করুন।"
+            else -> "মোট ${shown.size}টি নম্বর দেখানো হয়েছে।"
         }
     }
 
@@ -1907,6 +2637,7 @@ class MainActivity : Activity() {
     }
 
     private fun refreshRecordings() {
+        updateActiveVoiceBadge()
         if (!::recordingsBox.isInitialized) return
         recordingsBox.removeAllViews()
         val items = Recordings.list(this)
@@ -2667,6 +3398,32 @@ class MainActivity : Activity() {
                     toast("সেভ হয়নি: ${e.message}")
                 }
             }
+            REQ_EXPORT_BACKUP -> {
+                try {
+                    contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(BackupStore.exportJson(this).toByteArray(Charsets.UTF_8))
+                    }
+                    toast("নিরাপদ JSON ব্যাকআপ সেভ হয়েছে (API key বাদে)")
+                    AppLog.add(this, "নিরাপদ ব্যাকআপ JSON এক্সপোর্ট সম্পন্ন")
+                } catch (e: Exception) {
+                    toast("ব্যাকআপ সেভ হয়নি: ${e.message}")
+                }
+            }
+            REQ_IMPORT_BACKUP -> {
+                try {
+                    val json = contentResolver.openInputStream(uri)
+                        ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+                    val msg = BackupStore.importJson(this, json)
+                    refreshTemplateSpinner()
+                    refreshCampaignSpinner()
+                    refreshVipStatus()
+                    refreshDncStatus()
+                    toast(msg)
+                    AppLog.add(this, msg)
+                } catch (e: Exception) {
+                    toast("রিস্টোর হয়নি: ${e.message}")
+                }
+            }
         }
     }
 
@@ -2808,13 +3565,31 @@ class MainActivity : Activity() {
     private fun refreshAiCallLogs() {
         if (!::aiLogsBox.isInitialized) return
         aiLogsBox.removeAllViews()
-        val logs = AiCallLogStore.list(this)
-        if (logs.isEmpty()) {
+        val allLogs = AiCallLogStore.list(this)
+        if (allLogs.isEmpty()) {
             label(aiLogsBox, "এখনো কোনো ইনকামিং AI কলের সারাংশ নেই।", 13f, UiKit.TEXT_MUTED)
             return
         }
+        val query = aiSearchQuery.lowercase(Locale.getDefault())
+        val logs = allLogs.filter { rec ->
+            val matchChip = when (aiLogFilter) {
+                1 -> rec.callbackNeeded
+                2 -> !rec.callbackNeeded
+                else -> true
+            }
+            val matchSearch = query.isEmpty() ||
+                rec.callerName.lowercase(Locale.getDefault()).contains(query) ||
+                rec.callerNumber.contains(query) ||
+                rec.orderOrTopic.lowercase(Locale.getDefault()).contains(query) ||
+                rec.summary.lowercase(Locale.getDefault()).contains(query)
+            matchChip && matchSearch
+        }
+        if (logs.isEmpty()) {
+            label(aiLogsBox, "এই ফিল্টার বা সার্চে কোনো AI কল সারাংশ পাওয়া যায়নি।", 13f, UiKit.TEXT_MUTED)
+            return
+        }
         val fmt = SimpleDateFormat("dd MMM, hh:mm a", Locale.getDefault())
-        logs.take(10).forEach { rec ->
+        logs.take(25).forEach { rec ->
             val outer = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 background = UiKit.rounded(
@@ -2900,6 +3675,7 @@ class MainActivity : Activity() {
     // ------------------------------------------------ ElevenLabs কাস্টম ভয়েস ক্লোন
 
     private fun refreshElevenStatus() {
+        updateActiveVoiceBadge()
         if (!::elevenKeyStatus.isInitialized) return
         val hasKey = SecureStore.hasElevenKey(this)
         val vid = Prefs.getString(this, Prefs.ELEVEN_VOICE_ID, "")

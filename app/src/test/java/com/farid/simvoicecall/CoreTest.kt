@@ -326,4 +326,37 @@ class CoreTest {
         assertEquals("Amar Voice (ক্লোন)", cloned.displayLabel())
         assertEquals("Rachel (premade)", premade.displayLabel())
     }
+
+    @Test fun autoPauseGuard() {
+        assertTrue(!AutoPauseLogic.shouldAutoPause(consecutiveFails = 0, limit = 5))
+        assertTrue(!AutoPauseLogic.shouldAutoPause(consecutiveFails = 4, limit = 5))
+        assertTrue(AutoPauseLogic.shouldAutoPause(consecutiveFails = 5, limit = 5))
+        assertTrue(AutoPauseLogic.shouldAutoPause(consecutiveFails = 7, limit = 5))
+        assertTrue(!AutoPauseLogic.shouldAutoPause(consecutiveFails = 10, limit = 0))
+    }
+
+    @Test fun safeBackupRoundTrip() {
+        val payload = SafeBackupPayload(
+            templates = listOf(ScriptTemplate("t1", "ঈদ অফার", "আসসালামু আলাইকুম {name}।")),
+            campaigns = listOf(
+                CampaignProfile(
+                    id = "c1", name = "মূল ক্যাম্পেইন", template = "হ্যালো {name}",
+                    voiceSource = "HYBRID", repeat = 2, delaySec = 15,
+                    aiGreeting = "হ্যালো", aiSystemPrompt = "সহকারী"
+                )
+            ),
+            vipNumbers = listOf("+8801712345678"),
+            dncNumbers = listOf("+8801812345678")
+        )
+        val json = SafeBackupLogic.encode(payload)
+        assertTrue(!json.contains("apiKey", ignoreCase = true))
+        val back = SafeBackupLogic.decode(json)!!
+        assertEquals(1, back.templates.size)
+        assertEquals("ঈদ অফার", back.templates[0].title)
+        assertEquals(1, back.campaigns.size)
+        assertEquals("HYBRID", back.campaigns[0].voiceSource)
+        assertEquals(listOf("+8801712345678"), back.vipNumbers)
+        assertEquals(listOf("+8801812345678"), back.dncNumbers)
+        assertTrue(SafeBackupLogic.decode("not json") == null)
+    }
 }

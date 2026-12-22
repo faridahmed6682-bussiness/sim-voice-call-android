@@ -2,68 +2,143 @@ package com.farid.simvoicecall
 
 import android.content.Context
 import android.content.res.ColorStateList
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.graphics.drawable.StateListDrawable
+import android.text.Editable
 import android.text.InputType
+import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.Spinner
 import android.widget.TextView
-import android.widget.AdapterView
 
 /**
  * Pure-framework UI design system (no AndroidX/Compose bloat).
- * Emerald Business Telephony palette, rounded cards, ripple feedback, 48dp+ touch targets.
+ * Supports Light & Dark Emerald Executive Telephony palettes, vector icons,
+ * filter chips, search inputs, and a native 7-day bar chart.
  */
 object UiKit {
-    // Palette — Emerald Executive Telephony
-    val BG_CANVAS = Color.parseColor("#EEF3F0")
-    val SURFACE = Color.parseColor("#FFFFFF")
-    val SURFACE_SUBTLE = Color.parseColor("#F5F9F6")
-    val BORDER = Color.parseColor("#D5E2D9")
-    val BORDER_FOCUS = Color.parseColor("#15803D")
+    var isDark: Boolean = false
+        private set
 
-    val BRAND_DARK = Color.parseColor("#062916")
-    val BRAND = Color.parseColor("#14532D")
-    val BRAND_MID = Color.parseColor("#166534")
-    val PRIMARY = Color.parseColor("#15803D")
-    val PRIMARY_SOFT = Color.parseColor("#E3F3EA")
-    val PRIMARY_SOFT_TEXT = Color.parseColor("#114B29")
+    // Dynamic palette — updated via applyTheme(dark)
+    var BG_CANVAS = Color.parseColor("#EEF3F0")
+    var SURFACE = Color.parseColor("#FFFFFF")
+    var SURFACE_SUBTLE = Color.parseColor("#F5F9F6")
+    var BORDER = Color.parseColor("#D5E2D9")
+    var BORDER_FOCUS = Color.parseColor("#15803D")
 
-    val CLONE_ACCENT = Color.parseColor("#6D28D9")
-    val CLONE_SOFT = Color.parseColor("#F3E8FF")
-    val CLONE_TEXT = Color.parseColor("#5B21B6")
+    var BRAND_DARK = Color.parseColor("#062916")
+    var BRAND = Color.parseColor("#14532D")
+    var BRAND_MID = Color.parseColor("#166534")
+    var PRIMARY = Color.parseColor("#15803D")
+    var PRIMARY_SOFT = Color.parseColor("#E3F3EA")
+    var PRIMARY_SOFT_TEXT = Color.parseColor("#114B29")
 
-    val WARN_BG = Color.parseColor("#FFFBEB")
-    val WARN_BORDER = Color.parseColor("#FCD34D")
-    val WARN_TEXT = Color.parseColor("#92400E")
+    var CLONE_ACCENT = Color.parseColor("#6D28D9")
+    var CLONE_SOFT = Color.parseColor("#F3E8FF")
+    var CLONE_TEXT = Color.parseColor("#5B21B6")
 
-    val DANGER = Color.parseColor("#DC2626")
-    val DANGER_SOFT = Color.parseColor("#FEE2E2")
-    val DANGER_TEXT = Color.parseColor("#991B1B")
+    var WARN_BG = Color.parseColor("#FFFBEB")
+    var WARN_BORDER = Color.parseColor("#FCD34D")
+    var WARN_TEXT = Color.parseColor("#92400E")
 
-    val INFO_BG = Color.parseColor("#EFF6FF")
-    val INFO_TEXT = Color.parseColor("#1D4ED8")
+    var DANGER = Color.parseColor("#DC2626")
+    var DANGER_SOFT = Color.parseColor("#FEE2E2")
+    var DANGER_TEXT = Color.parseColor("#991B1B")
 
-    val TEAL = Color.parseColor("#0F766E")
-    val TEAL_SOFT = Color.parseColor("#CCFBF1")
+    var INFO_BG = Color.parseColor("#EFF6FF")
+    var INFO_TEXT = Color.parseColor("#1D4ED8")
 
-    val TEXT_PRIMARY = Color.parseColor("#0B1F14")
-    val TEXT_SECONDARY = Color.parseColor("#3E5447")
-    val TEXT_MUTED = Color.parseColor("#62786B")
+    var TEAL = Color.parseColor("#0F766E")
+    var TEAL_SOFT = Color.parseColor("#CCFBF1")
 
-    val CONSOLE_BG = Color.parseColor("#0B1811")
-    val CONSOLE_TEXT = Color.parseColor("#A7F3D0")
+    var TEXT_PRIMARY = Color.parseColor("#0B1F14")
+    var TEXT_SECONDARY = Color.parseColor("#3E5447")
+    var TEXT_MUTED = Color.parseColor("#62786B")
+
+    var CONSOLE_BG = Color.parseColor("#0B1811")
+    var CONSOLE_TEXT = Color.parseColor("#A7F3D0")
+
+    fun applyTheme(dark: Boolean) {
+        isDark = dark
+        if (!dark) {
+            BG_CANVAS = Color.parseColor("#EEF3F0")
+            SURFACE = Color.parseColor("#FFFFFF")
+            SURFACE_SUBTLE = Color.parseColor("#F5F9F6")
+            BORDER = Color.parseColor("#D5E2D9")
+            BORDER_FOCUS = Color.parseColor("#15803D")
+            BRAND_DARK = Color.parseColor("#062916")
+            BRAND = Color.parseColor("#14532D")
+            BRAND_MID = Color.parseColor("#166534")
+            PRIMARY = Color.parseColor("#15803D")
+            PRIMARY_SOFT = Color.parseColor("#E3F3EA")
+            PRIMARY_SOFT_TEXT = Color.parseColor("#114B29")
+            CLONE_ACCENT = Color.parseColor("#6D28D9")
+            CLONE_SOFT = Color.parseColor("#F3E8FF")
+            CLONE_TEXT = Color.parseColor("#5B21B6")
+            WARN_BG = Color.parseColor("#FFFBEB")
+            WARN_BORDER = Color.parseColor("#FCD34D")
+            WARN_TEXT = Color.parseColor("#92400E")
+            DANGER = Color.parseColor("#DC2626")
+            DANGER_SOFT = Color.parseColor("#FEE2E2")
+            DANGER_TEXT = Color.parseColor("#991B1B")
+            INFO_BG = Color.parseColor("#EFF6FF")
+            INFO_TEXT = Color.parseColor("#1D4ED8")
+            TEAL = Color.parseColor("#0F766E")
+            TEAL_SOFT = Color.parseColor("#CCFBF1")
+            TEXT_PRIMARY = Color.parseColor("#0B1F14")
+            TEXT_SECONDARY = Color.parseColor("#3E5447")
+            TEXT_MUTED = Color.parseColor("#62786B")
+            CONSOLE_BG = Color.parseColor("#0B1811")
+            CONSOLE_TEXT = Color.parseColor("#A7F3D0")
+        } else {
+            BG_CANVAS = Color.parseColor("#0A120E")
+            SURFACE = Color.parseColor("#121E17")
+            SURFACE_SUBTLE = Color.parseColor("#192920")
+            BORDER = Color.parseColor("#243A2D")
+            BORDER_FOCUS = Color.parseColor("#22C55E")
+            BRAND_DARK = Color.parseColor("#050C08")
+            BRAND = Color.parseColor("#22C55E")
+            BRAND_MID = Color.parseColor("#0F2D1C")
+            PRIMARY = Color.parseColor("#16A34A")
+            PRIMARY_SOFT = Color.parseColor("#163524")
+            PRIMARY_SOFT_TEXT = Color.parseColor("#86EFAC")
+            CLONE_ACCENT = Color.parseColor("#7C3AED")
+            CLONE_SOFT = Color.parseColor("#291E45")
+            CLONE_TEXT = Color.parseColor("#DDD6FE")
+            WARN_BG = Color.parseColor("#2B2111")
+            WARN_BORDER = Color.parseColor("#854D0E")
+            WARN_TEXT = Color.parseColor("#FDE68A")
+            DANGER = Color.parseColor("#DC2626")
+            DANGER_SOFT = Color.parseColor("#3B1618")
+            DANGER_TEXT = Color.parseColor("#FCA5A5")
+            INFO_BG = Color.parseColor("#14243D")
+            INFO_TEXT = Color.parseColor("#93C5FD")
+            TEAL = Color.parseColor("#2DD4BF")
+            TEAL_SOFT = Color.parseColor("#103330")
+            TEXT_PRIMARY = Color.parseColor("#E6F4EC")
+            TEXT_SECONDARY = Color.parseColor("#B5CBBF")
+            TEXT_MUTED = Color.parseColor("#86A393")
+            CONSOLE_BG = Color.parseColor("#050A07")
+            CONSOLE_TEXT = Color.parseColor("#6EE7B7")
+        }
+    }
 
     fun dp(ctx: Context, v: Int): Int = (v * ctx.resources.displayMetrics.density).toInt()
 
@@ -100,6 +175,14 @@ object UiKit {
         rounded(Color.WHITE, radiusPx)
     )
 
+    fun iconView(ctx: Context, resId: Int, sizeDp: Int = 22, tint: Int = TEXT_PRIMARY): ImageView =
+        ImageView(ctx).apply {
+            setImageResource(resId)
+            imageTintList = ColorStateList.valueOf(tint)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            layoutParams = LinearLayout.LayoutParams(dp(ctx, sizeDp), dp(ctx, sizeDp))
+        }
+
     fun inputBackground(ctx: Context): StateListDrawable {
         val r = dp(ctx, 14).toFloat()
         return StateListDrawable().apply {
@@ -114,13 +197,12 @@ object UiKit {
         }
     }
 
-    /** Crisp white card with rounded corners, hairline border, and refined elevation. */
     fun card(ctx: Context, parent: LinearLayout, marginBottomDp: Int = 14): LinearLayout {
         val c = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             background = rounded(SURFACE, dp(ctx, 18).toFloat(), BORDER, dp(ctx, 1))
             setPadding(dp(ctx, 16), dp(ctx, 15), dp(ctx, 16), dp(ctx, 15))
-            elevation = dp(ctx, 2).toFloat()
+            elevation = if (isDark) 0f else dp(ctx, 2).toFloat()
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -132,7 +214,6 @@ object UiKit {
         return c
     }
 
-    /** Styled card header title with optional small subtitle. */
     fun cardTitle(ctx: Context, parent: LinearLayout, title: String, subtitle: String? = null) {
         parent.addView(TextView(ctx).apply {
             text = title
@@ -152,7 +233,7 @@ object UiKit {
         }
     }
 
-    /** Elevated card header with rounded tinted icon emblem for instant visual hierarchy. */
+    /** Elevated card header with crisp tinted icon emblem (string glyph or vector drawable). */
     fun cardHeader(
         ctx: Context,
         parent: LinearLayout,
@@ -177,6 +258,52 @@ object UiKit {
                 setMargins(0, 0, dp(ctx, 12), 0)
             }
         })
+        val col = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        col.addView(TextView(ctx).apply {
+            text = title
+            textSize = 16f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(TEXT_PRIMARY)
+        })
+        if (subtitle != null) {
+            col.addView(TextView(ctx).apply {
+                text = subtitle
+                textSize = 12f
+                setTextColor(TEXT_MUTED)
+                setLineSpacing(dp(ctx, 2).toFloat(), 1f)
+                setPadding(0, dp(ctx, 2), 0, 0)
+            })
+        }
+        row.addView(col)
+        parent.addView(row)
+    }
+
+    fun cardHeaderIcon(
+        ctx: Context,
+        parent: LinearLayout,
+        iconRes: Int,
+        title: String,
+        subtitle: String? = null,
+        badgeBg: Int = PRIMARY_SOFT,
+        badgeFg: Int = BRAND
+    ) {
+        val row = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(ctx, 8))
+        }
+        val box = LinearLayout(ctx).apply {
+            gravity = Gravity.CENTER
+            background = rounded(badgeBg, dp(ctx, 12).toFloat())
+            layoutParams = LinearLayout.LayoutParams(dp(ctx, 40), dp(ctx, 40)).apply {
+                setMargins(0, 0, dp(ctx, 12), 0)
+            }
+        }
+        box.addView(iconView(ctx, iconRes, 21, badgeFg))
+        row.addView(box)
         val col = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
@@ -230,7 +357,6 @@ object UiKit {
         })
     }
 
-    /** Compact status pill badge. */
     fun pill(
         ctx: Context,
         text: String,
@@ -246,7 +372,73 @@ object UiKit {
         gravity = Gravity.CENTER
     }
 
-    /** KPI metric tile with top accent strip used in 2x2 summary grids. */
+    /** Scrollable filter chip with comfortable touch height. */
+    fun filterChip(
+        ctx: Context,
+        text: String,
+        selected: Boolean,
+        onClick: () -> Unit
+    ): TextView = TextView(ctx).apply {
+        this.text = text
+        textSize = 12.5f
+        typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+        setTextColor(if (selected) Color.WHITE else TEXT_SECONDARY)
+        background = rippleButton(
+            if (selected) PRIMARY else SURFACE_SUBTLE,
+            Color.parseColor("#2215803D"),
+            dp(ctx, 20).toFloat(),
+            if (selected) PRIMARY else BORDER,
+            dp(ctx, 1)
+        )
+        gravity = Gravity.CENTER
+        minHeight = dp(ctx, 40)
+        setPadding(dp(ctx, 14), dp(ctx, 8), dp(ctx, 14), dp(ctx, 8))
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { setMargins(0, dp(ctx, 4), dp(ctx, 6), dp(ctx, 4)) }
+        setOnClickListener { onClick() }
+    }
+
+    /** Clean search bar with vector magnifier icon. */
+    fun searchBox(
+        ctx: Context,
+        parent: LinearLayout,
+        hint: String,
+        onQuery: (String) -> Unit
+    ): EditText {
+        val wrap = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = rounded(SURFACE_SUBTLE, dp(ctx, 14).toFloat(), BORDER, dp(ctx, 1))
+            setPadding(dp(ctx, 12), 0, dp(ctx, 8), 0)
+            minimumHeight = dp(ctx, 48)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, dp(ctx, 4), 0, dp(ctx, 6)) }
+        }
+        wrap.addView(iconView(ctx, R.drawable.ic_search, 18, TEXT_MUTED))
+        val et = EditText(ctx).apply {
+            this.hint = hint
+            setHintTextColor(TEXT_MUTED)
+            setTextColor(TEXT_PRIMARY)
+            textSize = 14f
+            background = null
+            isSingleLine = true
+            setPadding(dp(ctx, 10), dp(ctx, 10), dp(ctx, 8), dp(ctx, 10))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, a: Int) {}
+                override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) {}
+                override fun afterTextChanged(s: Editable?) { onQuery(s?.toString() ?: "") }
+            })
+        }
+        wrap.addView(et)
+        parent.addView(wrap)
+        return et
+    }
+
     fun kpiTile(
         ctx: Context,
         title: String,
@@ -256,7 +448,7 @@ object UiKit {
         val box = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             background = rounded(SURFACE, dp(ctx, 16).toFloat(), BORDER, dp(ctx, 1))
-            elevation = dp(ctx, 2).toFloat()
+            elevation = if (isDark) 0f else dp(ctx, 2).toFloat()
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                 setMargins(dp(ctx, 4), dp(ctx, 4), dp(ctx, 4), dp(ctx, 4))
             }
@@ -285,7 +477,6 @@ object UiKit {
         return box to valueTv
     }
 
-    /** Button variants: primary (solid emerald), tonal (soft emerald), danger (red), outline. */
     enum class BtnStyle { PRIMARY, TONAL, DANGER, DANGER_SOFT, OUTLINE }
 
     fun button(
@@ -302,7 +493,7 @@ object UiKit {
             BtnStyle.TONAL -> Quad(PRIMARY_SOFT, PRIMARY_SOFT_TEXT, Color.parseColor("#2215803D"), Color.TRANSPARENT)
             BtnStyle.DANGER -> Quad(DANGER, Color.WHITE, Color.parseColor("#33FFFFFF"), Color.TRANSPARENT)
             BtnStyle.DANGER_SOFT -> Quad(DANGER_SOFT, DANGER_TEXT, Color.parseColor("#22DC2626"), Color.TRANSPARENT)
-            BtnStyle.OUTLINE -> Quad(SURFACE, TEXT_PRIMARY, Color.parseColor("#18000000"), BORDER)
+            BtnStyle.OUTLINE -> Quad(SURFACE, TEXT_PRIMARY, Color.parseColor("#22888888"), BORDER)
         }
         val b = Button(ctx).apply {
             this.text = text
@@ -469,7 +660,6 @@ object UiKit {
         return pb
     }
 
-    /** Collapsible warning/info card to keep Home uncluttered. */
     fun collapsibleBanner(
         ctx: Context,
         parent: LinearLayout,
@@ -513,7 +703,6 @@ object UiKit {
         parent.addView(card)
     }
 
-    /** Horizontal spacer row for flex wrapping style pills */
     fun flowRow(ctx: Context, parent: LinearLayout): LinearLayout {
         val row = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -527,6 +716,85 @@ object UiKit {
         }
         parent.addView(row)
         return row
+    }
+
+    /** Lightweight native Canvas 7-day call chart (no external charting library). */
+    class MiniBarChartView(ctx: Context) : View(ctx) {
+        private var points: List<DailyHistoryPoint> = emptyList()
+        private val barBgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val callPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val ansPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val aiPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
+        private val rect = RectF()
+
+        fun setData(data: List<DailyHistoryPoint>) {
+            points = data
+            invalidate()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val data = points
+            if (data.isEmpty()) return
+            val w = width.toFloat()
+            val h = height.toFloat()
+            val d = resources.displayMetrics.density
+            val topPad = 20f * d
+            val bottomPad = 24f * d
+            val chartH = (h - topPad - bottomPad).coerceAtLeast(10f)
+            val maxVal = data.maxOfOrNull { maxOf(it.calls, it.answered, it.aiCalls) }?.coerceAtLeast(1) ?: 1
+
+            barBgPaint.color = BORDER
+            callPaint.color = PRIMARY
+            ansPaint.color = TEAL
+            aiPaint.color = CLONE_ACCENT
+            textPaint.color = TEXT_MUTED
+            textPaint.textSize = 10.5f * d
+
+            val slotW = w / data.size
+            val barW = (slotW * 0.22f).coerceIn(5f * d, 14f * d)
+            val gap = 2f * d
+            val radius = 3f * d
+
+            data.forEachIndexed { idx, p ->
+                val cx = slotW * idx + slotW / 2f
+                val base = topPad + chartH
+
+                // Subtle background guide bar
+                rect.set(cx - barW * 1.6f, topPad, cx + barW * 1.6f, base)
+                canvas.drawRoundRect(rect, radius, radius, barBgPaint)
+
+                // Calls bar
+                val hCalls = if (p.calls > 0) (p.calls.toFloat() / maxVal * chartH).coerceAtLeast(4f * d) else 0f
+                if (hCalls > 0f) {
+                    rect.set(cx - barW * 1.5f - gap, base - hCalls, cx - barW * 0.5f - gap, base)
+                    canvas.drawRoundRect(rect, radius, radius, callPaint)
+                }
+                // Answered bar
+                val hAns = if (p.answered > 0) (p.answered.toFloat() / maxVal * chartH).coerceAtLeast(4f * d) else 0f
+                if (hAns > 0f) {
+                    rect.set(cx - barW * 0.5f, base - hAns, cx + barW * 0.5f, base)
+                    canvas.drawRoundRect(rect, radius, radius, ansPaint)
+                }
+                // AI Calls bar
+                val hAi = if (p.aiCalls > 0) (p.aiCalls.toFloat() / maxVal * chartH).coerceAtLeast(4f * d) else 0f
+                if (hAi > 0f) {
+                    rect.set(cx + barW * 0.5f + gap, base - hAi, cx + barW * 1.5f + gap, base)
+                    canvas.drawRoundRect(rect, radius, radius, aiPaint)
+                }
+
+                // Total label above bar
+                val tot = p.calls + p.aiCalls
+                if (tot > 0) {
+                    textPaint.color = TEXT_SECONDARY
+                    canvas.drawText(tot.toString(), cx, topPad - 5f * d, textPaint)
+                }
+                // Day label
+                textPaint.color = TEXT_MUTED
+                canvas.drawText(p.label, cx, h - 6f * d, textPaint)
+            }
+        }
     }
 
     private data class Quad(val bg: Int, val fg: Int, val ripple: Int, val stroke: Int)

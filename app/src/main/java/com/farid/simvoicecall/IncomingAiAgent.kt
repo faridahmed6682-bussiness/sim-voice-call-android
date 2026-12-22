@@ -730,9 +730,72 @@ object IncomingAiAgent {
                 )
                 handler.post {
                     AppLog.add(ctx, "AI কল সারাংশ সেভ হয়েছে: $number (${turns}টি কথা)")
+                    if (structured.callbackNeeded) {
+                        notifyCallbackNeeded(
+                            ctx,
+                            number,
+                            structured.callerName,
+                            structured.orderOrTopic,
+                            structured.summary.ifBlank { reason }
+                        )
+                    }
                     notifyListeners()
                 }
             }
         }
+    }
+
+    private fun notifyCallbackNeeded(
+        ctx: Context,
+        number: String,
+        callerName: String,
+        topic: String,
+        summary: String
+    ) {
+        val nm = ctx.getSystemService(android.app.NotificationManager::class.java) ?: return
+        val chId = "ai_callback"
+        nm.createNotificationChannel(
+            android.app.NotificationChannel(
+                chId,
+                "AI কলব্যাক সতর্কতা",
+                android.app.NotificationManager.IMPORTANCE_HIGH
+            )
+        )
+        val openPi = android.app.PendingIntent.getActivity(
+            ctx, 41,
+            android.content.Intent(ctx, MainActivity::class.java),
+            android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+        )
+        val title = if (callerName.isNotBlank()) "🔔 কলব্যাক দরকার: $callerName ($number)"
+        else "🔔 কলব্যাক দরকার: $number"
+        val body = buildString {
+            if (topic.isNotBlank()) append("বিষয়: $topic · ")
+            append(summary)
+        }
+        val builder = android.app.Notification.Builder(ctx, chId)
+            .setSmallIcon(android.R.drawable.sym_call_missed)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(android.app.Notification.BigTextStyle().bigText(body))
+            .setContentIntent(openPi)
+            .setAutoCancel(true)
+        if (number.any { it.isDigit() }) {
+            val dialIntent = android.content.Intent(android.content.Intent.ACTION_DIAL, android.net.Uri.parse("tel:$number"))
+            val dialPi = android.app.PendingIntent.getActivity(
+                ctx, 42, dialIntent,
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+            )
+            builder.addAction(android.app.Notification.Action.Builder(null, "কল ব্যাক", dialPi).build())
+
+            val smsIntent = android.content.Intent(android.content.Intent.ACTION_SENDTO, android.net.Uri.parse("smsto:$number"))
+            val smsPi = android.app.PendingIntent.getActivity(
+                ctx, 43, smsIntent,
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+            )
+            builder.addAction(android.app.Notification.Action.Builder(null, "SMS", smsPi).build())
+        }
+        try {
+            nm.notify((System.currentTimeMillis() and 0xFFFF).toInt() + 4000, builder.build())
+        } catch (e: Exception) {}
     }
 }

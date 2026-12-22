@@ -1,13 +1,24 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="Theme.SimVoiceCall" parent="android:Theme.Material.Light.NoActionBar">
-        <item name="android:windowBackground">#F2F6F3</item>
-        <item name="android:statusBarColor">#0B3A20</item>
+        <item name="android:windowBackground">#EEF3F0</item>
+        <item name="android:statusBarColor">#062916</item>
         <item name="android:navigationBarColor">#FFFFFF</item>
         <item name="android:windowLightNavigationBar">true</item>
         <item name="android:colorAccent">#15803D</item>
-        <item name="android:textColorPrimary">#0E2016</item>
-        <item name="android:textColorSecondary">#475B4F</item>
+        <item name="android:textColorPrimary">#0B1F14</item>
+        <item name="android:textColorSecondary">#3E5447</item>
+        <item name="android:fontFamily">sans</item>
+    </style>
+
+    <style name="Theme.SimVoiceCall.Dark" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#0A120E</item>
+        <item name="android:statusBarColor">#050C08</item>
+        <item name="android:navigationBarColor">#101C15</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:colorAccent">#22C55E</item>
+        <item name="android:textColorPrimary">#E6F4EC</item>
+        <item name="android:textColorSecondary">#9CB5A6</item>
         <item name="android:fontFamily">sans</item>
     </style>
 </resources>

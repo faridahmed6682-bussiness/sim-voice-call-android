@@ -35,6 +35,7 @@ class AutoCallService : Service() {
     private var pollThread: HandlerThread? = null
     private var pollHandler: Handler? = null
     @Volatile private var stopped = false
+    private var consecutiveFails = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -56,6 +57,7 @@ class AutoCallService : Service() {
             }
             ACTION_RESUME -> {
                 ServiceState.paused = false
+                consecutiveFails = 0
                 AppLog.add(this, "কিউ আবার শুরু")
                 updateNotification()
                 handler.post { nextStep() }
@@ -71,6 +73,7 @@ class AutoCallService : Service() {
         ServiceState.running = true
         ServiceState.paused = false
         stopped = false
+        consecutiveFails = 0
         if (!startForegroundWithNotification()) {
             ServiceState.running = false
             AppLog.add(this, "Foreground service শুরু হয়নি — অটো কল বন্ধ। অ্যাপ খুলে আবার চেষ্টা করুন")
@@ -287,6 +290,23 @@ class AutoCallService : Service() {
         }
         QueueStore.save(this)
         FollowUpScheduler.scheduleNext(this)
+        if (result == CallResult.ANSWERED) {
+            consecutiveFails = 0
+        } else if (result == CallResult.FAILED) {
+            consecutiveFails++
+            val failLimit = Prefs.getInt(this, Prefs.AUTO_PAUSE_FAIL_LIMIT, 5)
+            if (AutoPauseLogic.shouldAutoPause(consecutiveFails, failLimit)) {
+                ServiceState.paused = true
+                FollowUpScheduler.notify(
+                    this,
+                    "⚠ কিউ অটো-বিরতি হয়েছে",
+                    "টানা ${consecutiveFails}টি কল ব্যর্থ হয়েছে — নেটওয়ার্ক বা SIM পরীক্ষা করে আবার শুরু করুন।"
+                )
+                AppLog.add(this, "সেফটি গার্ড: টানা ${consecutiveFails}টি কল ব্যর্থ হওয়ায় কিউ অটো-বিরতি হয়েছে")
+                updateNotification("অটো-বিরতি (টানা ${consecutiveFails}টি ব্যর্থ)")
+                return
+            }
+        }
         if (result == CallResult.CANCELLED) {
             if (!stopped) updateNotification()
             return

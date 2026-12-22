@@ -84,6 +84,8 @@ object Prefs {
     const val ELEVEN_MODEL_ID = "elevenModelId"
     const val ELEVEN_STABILITY = "elevenStabilityX100"
     const val ELEVEN_SIMILARITY = "elevenSimilarityX100"
+    const val DARK_MODE = "darkMode"
+    const val AUTO_PAUSE_FAIL_LIMIT = "autoPauseFailLimit"
 
     fun calledOrderIds(ctx: Context): MutableSet<String> =
         (p(ctx).getStringSet(CALLED_ORDER_IDS, emptySet()) ?: emptySet()).toMutableSet()
@@ -341,6 +343,7 @@ object DailyStats {
         val addSec = durationSec.coerceIn(0, 3600).toInt()
         Prefs.putInt(ctx, Prefs.DAILY_DURATION_SEC,
             Prefs.getInt(ctx, Prefs.DAILY_DURATION_SEC, 0) + addSec)
+        DailyHistoryStore.recordOutgoing(ctx, answered)
     }
 
     @Synchronized fun snapshot(ctx: Context): Snapshot {
@@ -519,6 +522,7 @@ object AiCallLogStore {
     @Synchronized fun add(ctx: Context, record: AiCallRecord) {
         val updated = (listOf(record) + list(ctx)).take(MAX_RECORDS)
         save(ctx, updated)
+        DailyHistoryStore.recordAiCall(ctx)
     }
 
     @Synchronized fun clear(ctx: Context) {
@@ -782,6 +786,121 @@ object CampaignProfileStore {
         File(ctx.filesDir, FILE_NAME).writeText(MiniJson.stringify(maps))
     }
 }
+
+/** গত ৭ দিনের কল/উত্তর/AI কল ইতিহাস — হোম ট্যাবের নেটিভ চার্টের জন্য। */
+object DailyHistoryStore {
+    private const val FILE_NAME = "daily_history.json"
+    private val keyFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+    private val labelFmt = SimpleDateFormat("dd/MM", Locale.US)
+
+    private fun todayKey(): String = keyFmt.format(Date())
+
+    @Synchronized private fun loadMap(ctx: Context): LinkedHashMap<String, Triple<Int, Int, Int>> {
+        val map = LinkedHashMap<String, Triple<Int, Int, Int>>()
+        val f = File(ctx.filesDir, FILE_NAME)
+        if (!f.exists()) return map
+        try {
+            val raw = MiniJson.parse(f.readText()) as? List<*> ?: return map
+            for (item in raw) {
+                val m = item as? Map<*, *> ?: continue
+                val d = m["date"]?.toString() ?: continue
+                val c = (m["calls"] as? Number)?.toInt() ?: 0
+                val a = (m["answered"] as? Number)?.toInt() ?: 0
+                val ai = (m["aiCalls"] as? Number)?.toInt() ?: 0
+                map[d] = Triple(c, a, ai)
+            }
+        } catch (e: Exception) {}
+        return map
+    }
+
+    @Synchronized private fun saveMap(ctx: Context, map: Map<String, Triple<Int, Int, Int>>) {
+        val trimmed = map.entries.sortedBy { it.key }.takeLast(14)
+        val rows = trimmed.map { (k, v) ->
+            linkedMapOf<String, Any?>(
+                "date" to k,
+                "calls" to v.first,
+                "answered" to v.second,
+                "aiCalls" to v.third
+            )
+        }
+        File(ctx.filesDir, FILE_NAME).writeText(MiniJson.stringify(rows))
+    }
+
+    @Synchronized fun recordOutgoing(ctx: Context, answered: Boolean) {
+        val map = loadMap(ctx)
+        val k = todayKey()
+        val prev = map[k] ?: Triple(0, 0, 0)
+        map[k] = Triple(prev.first + 1, prev.second + if (answered) 1 else 0, prev.third)
+        saveMap(ctx, map)
+    }
+
+    @Synchronized fun recordAiCall(ctx: Context) {
+        val map = loadMap(ctx)
+        val k = todayKey()
+        val prev = map[k] ?: Triple(0, 0, 0)
+        map[k] = Triple(prev.first, prev.second, prev.third + 1)
+        saveMap(ctx, map)
+    }
+
+    @Synchronized fun last7Days(ctx: Context): List<DailyHistoryPoint> {
+        val map = loadMap(ctx)
+        val cal = java.util.Calendar.getInstance()
+        val result = ArrayList<DailyHistoryPoint>(7)
+        cal.add(java.util.Calendar.DAY_OF_YEAR, -6)
+        for (i in 0 until 7) {
+            val k = keyFmt.format(cal.time)
+            val lbl = if (i == 6) "আজ" else labelFmt.format(cal.time)
+            val v = map[k] ?: Triple(0, 0, 0)
+            result.add(DailyHistoryPoint(k, lbl, v.first, v.second, v.third))
+            cal.add(java.util.Calendar.DAY_OF_YEAR, 1)
+        }
+        return result
+    }
+}
+
+/** নিরাপদ ব্যাকআপ/রিস্টোর — টেমপ্লেট, ক্যাম্পেইন প্রোফাইল, VIP ও DNC (কোনো API key নয়)। */
+object BackupStore {
+    fun exportJson(ctx: Context): String = SafeBackupLogic.encode(
+        SafeBackupPayload(
+            templates = TemplateStore.customList(ctx),
+            campaigns = CampaignProfileStore.list(ctx),
+            vipNumbers = VipStore.load(ctx).toList().sorted(),
+            dncNumbers = DncStore.load(ctx).toList().sorted()
+        )
+    )
+
+    fun importJson(ctx: Context, json: String): String {
+        val payload = SafeBackupLogic.decode(json)
+            ?: throw Exception("ব্যাকআপ ফাইলটি সঠিক JSON নয়")
+        var tCount = 0
+        val existingTpls = TemplateStore.customList(ctx).map { it.title }.toSet()
+        for (t in payload.templates) {
+            if (t.title !in existingTpls) {
+                TemplateStore.addCustom(ctx, t.title, t.body)
+                tCount++
+            }
+        }
+        var cCount = 0
+        for (c in payload.campaigns) {
+            CampaignProfileStore.saveProfile(
+                ctx,
+                c.copy(
+                    aiGreeting = c.aiGreeting.ifBlank { GeminiClient.DEFAULT_INCOMING_GREETING },
+                    aiSystemPrompt = c.aiSystemPrompt.ifBlank { GeminiClient.DEFAULT_INCOMING_SYSTEM_PROMPT }
+                )
+            )
+            cCount++
+        }
+        val vipAdded = if (payload.vipNumbers.isNotEmpty()) {
+            VipStore.addText(ctx, payload.vipNumbers.joinToString("\n"))
+        } else 0
+        val (dncAdded, _) = if (payload.dncNumbers.isNotEmpty()) {
+            DncStore.addText(ctx, payload.dncNumbers.joinToString("\n"))
+        } else 0 to 0
+        return "রিস্টোর সম্পন্ন ✓ টেমপ্লেট: ${tCount}টি · প্রোফাইল: ${cCount}টি · VIP: ${vipAdded}টি · DNC: ${dncAdded}টি"
+    }
+}
+
 
 
 

@@ -1028,4 +1028,93 @@ object UnifiedReportCsv {
     }
 }
 
+// ---------------------------------------------------------------- অটো-পজ সেফটি গার্ড
 
+object AutoPauseLogic {
+    /** টানা ব্যর্থ কলের সংখ্যা সীমায় পৌঁছালে কিউ অটো-বিরতি করবে। limit <= 0 মানে বন্ধ। */
+    fun shouldAutoPause(consecutiveFails: Int, limit: Int): Boolean =
+        limit > 0 && consecutiveFails >= limit
+}
+
+// ---------------------------------------------------------------- ৭ দিনের কল ইতিহাস
+
+data class DailyHistoryPoint(
+    val dateKey: String,   // yyyy-MM-dd
+    val label: String,     // যেমন "22" বা "আজ"
+    val calls: Int,
+    val answered: Int,
+    val aiCalls: Int
+)
+
+// ---------------------------------------------------------------- নিরাপদ ব্যাকআপ (API key বাদে)
+
+data class SafeBackupPayload(
+    val templates: List<ScriptTemplate>,
+    val campaigns: List<CampaignProfile>,
+    val vipNumbers: List<String>,
+    val dncNumbers: List<String>
+)
+
+object SafeBackupLogic {
+    fun encode(payload: SafeBackupPayload): String {
+        val root = linkedMapOf<String, Any?>(
+            "version" to 1,
+            "note" to "SIM Voice Call safe backup (API keys excluded)",
+            "templates" to payload.templates.map {
+                linkedMapOf<String, Any?>("id" to it.id, "title" to it.title, "body" to it.body)
+            },
+            "campaigns" to payload.campaigns.map {
+                linkedMapOf<String, Any?>(
+                    "id" to it.id,
+                    "name" to it.name,
+                    "template" to it.template,
+                    "voiceSource" to it.voiceSource,
+                    "repeat" to it.repeat,
+                    "delaySec" to it.delaySec,
+                    "aiGreeting" to it.aiGreeting,
+                    "aiSystemPrompt" to it.aiSystemPrompt
+                )
+            },
+            "vip" to payload.vipNumbers,
+            "dnc" to payload.dncNumbers
+        )
+        return MiniJson.stringify(root)
+    }
+
+    fun decode(json: String): SafeBackupPayload? {
+        val root = try { MiniJson.parse(json) as? Map<*, *> } catch (e: Exception) { null }
+            ?: return null
+        val tpls = (root["templates"] as? List<*>)?.mapNotNull { item ->
+            val m = item as? Map<*, *> ?: return@mapNotNull null
+            val title = m["title"]?.toString()?.trim().orEmpty()
+            val body = m["body"]?.toString()?.trim().orEmpty()
+            if (title.isEmpty() || body.isEmpty()) return@mapNotNull null
+            ScriptTemplate(
+                id = m["id"]?.toString()?.ifBlank { null } ?: "tpl_${System.nanoTime()}",
+                title = title,
+                body = body,
+                builtIn = false
+            )
+        } ?: emptyList()
+        val camps = (root["campaigns"] as? List<*>)?.mapNotNull { item ->
+            val m = item as? Map<*, *> ?: return@mapNotNull null
+            val name = m["name"]?.toString()?.trim().orEmpty()
+            if (name.isEmpty()) return@mapNotNull null
+            CampaignProfile(
+                id = m["id"]?.toString()?.ifBlank { null } ?: "camp_${System.nanoTime()}",
+                name = name,
+                template = m["template"]?.toString() ?: Scripts.DEFAULT_TEMPLATE,
+                voiceSource = m["voiceSource"]?.toString() ?: "TTS",
+                repeat = (m["repeat"] as? Number)?.toInt() ?: 1,
+                delaySec = (m["delaySec"] as? Number)?.toInt() ?: 10,
+                aiGreeting = m["aiGreeting"]?.toString() ?: "",
+                aiSystemPrompt = m["aiSystemPrompt"]?.toString() ?: ""
+            )
+        } ?: emptyList()
+        val vip = (root["vip"] as? List<*>)?.mapNotNull { it?.toString()?.trim()?.takeIf { s -> s.isNotEmpty() } }
+            ?: emptyList()
+        val dnc = (root["dnc"] as? List<*>)?.mapNotNull { it?.toString()?.trim()?.takeIf { s -> s.isNotEmpty() } }
+            ?: emptyList()
+        return SafeBackupPayload(tpls, camps, vip, dnc)
+    }
+}

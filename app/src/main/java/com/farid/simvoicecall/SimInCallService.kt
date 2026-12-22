@@ -1,5 +1,6 @@
 package com.farid.simvoicecall
 
+import android.annotation.SuppressLint
 import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
@@ -47,6 +48,7 @@ class SimInCallService : InCallService() {
         }
     }
 
+    @SuppressLint("UnspecifiedRegisterReceiverFlag")
     override fun onCreate() {
         super.onCreate()
         val filter = IntentFilter().apply {
@@ -132,7 +134,6 @@ class SimInCallService : InCallService() {
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL, "কল", NotificationManager.IMPORTANCE_HIGH)
         )
-        val person = Person.Builder().setName(number).setImportant(true).build()
         val builder = Notification.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.sym_call_outgoing)
             .setContentTitle(
@@ -150,6 +151,7 @@ class SimInCallService : InCallService() {
             .setOngoing(true)
             .setContentIntent(pending)
         if (Build.VERSION.SDK_INT >= 31) {
+            val person = Person.Builder().setName(number).setImportant(true).build()
             val style = if (ringing) {
                 Notification.CallStyle.forIncomingCall(person, hangupPending, answerPending)
             } else {
@@ -185,7 +187,6 @@ class SimInCallService : InCallService() {
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL, "কল", NotificationManager.IMPORTANCE_HIGH)
         )
-        val person = Person.Builder().setName(number).setImportant(true).build()
         val builder = Notification.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.sym_call_outgoing)
             .setContentTitle("Gemini AI · $statusText")
@@ -194,6 +195,7 @@ class SimInCallService : InCallService() {
             .setOngoing(true)
             .setContentIntent(pending)
         if (Build.VERSION.SDK_INT >= 31) {
+            val person = Person.Builder().setName(number).setImportant(true).build()
             builder.setStyle(Notification.CallStyle.forOngoingCall(person, hangupPending))
         } else {
             builder.addAction(Notification.Action.Builder(null, "শেষ করুন", hangupPending).build())

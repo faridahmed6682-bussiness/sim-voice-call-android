@@ -284,12 +284,14 @@ object CallEngine {
             AppLog.add(ctx, "জরুরি কল $number — অটো কিউ থামানো হচ্ছে")
             try { AutoCallService.sendAction(ctx, AutoCallService.ACTION_STOP) } catch (e: Exception) {}
             if (busy) hangupAndFinish(CallResult.CANCELLED, "জরুরি কলের জন্য থামানো হয়েছে")
-            val tm = ctx.getSystemService(TelecomManager::class.java)
-            try {
-                tm?.placeCall(Uri.fromParts("tel", number, null), Bundle())
-                return true
-            } catch (e: Exception) {
-                AppLog.add(ctx, "জরুরি placeCall হয়নি (${e.message}), ACTION_CALL চেষ্টা")
+            if (ctx.checkSelfPermission(Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED) {
+                val tm = ctx.getSystemService(TelecomManager::class.java)
+                try {
+                    tm?.placeCall(Uri.fromParts("tel", number, null), Bundle())
+                    return true
+                } catch (e: Exception) {
+                    AppLog.add(ctx, "জরুরি placeCall হয়নি (${e.message}), ACTION_CALL চেষ্টা")
+                }
             }
             return try {
                 ctx.startActivity(Intent(Intent.ACTION_CALL, Uri.fromParts("tel", number, null))
@@ -678,7 +680,8 @@ object CallEngine {
             try { call.disconnect(); return } catch (e: Exception) {}
         }
         val ctx = appCtx ?: return
-        if (ctx.checkSelfPermission(Manifest.permission.ANSWER_PHONE_CALLS) ==
+        if (Build.VERSION.SDK_INT >= 28 &&
+            ctx.checkSelfPermission(Manifest.permission.ANSWER_PHONE_CALLS) ==
             PackageManager.PERMISSION_GRANTED) {
             try {
                 @Suppress("DEPRECATION")

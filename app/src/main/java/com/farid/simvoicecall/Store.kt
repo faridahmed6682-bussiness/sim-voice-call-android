@@ -88,7 +88,6 @@ object Prefs {
     const val AUTO_PAUSE_FAIL_LIMIT = "autoPauseFailLimit"
     const val BACKGROUND_CALL_MODE = "backgroundCallMode"
     const val SCREEN_OFF_AUTO_CALL = "screenOffAutoCall"
-    const val SCREEN_OFF_AUTO_CALL = "screenOffAutoCall"
 
     fun calledOrderIds(ctx: Context): MutableSet<String> =
         (p(ctx).getStringSet(CALLED_ORDER_IDS, emptySet()) ?: emptySet()).toMutableSet()

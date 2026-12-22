@@ -1,6 +1,7 @@
 package com.farid.simvoicecall
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.NotificationManager
@@ -71,6 +72,8 @@ class MainActivity : Activity() {
     private var currentTab = 0
     private var activeSubPage: SubPage? = null
     private var drawerOpen = false
+    private var backCallback: android.window.OnBackInvokedCallback? = null
+    private var backCallbackRegistered = false
 
     private lateinit var drawerOverlay: FrameLayout
     private lateinit var drawerScrim: View
@@ -288,6 +291,7 @@ class MainActivity : Activity() {
                                   else null
             }
         }
+        syncBackCallback()
     }
 
     private fun openSubPage(page: SubPage) {
@@ -315,11 +319,13 @@ class MainActivity : Activity() {
             SubPage.LIVE_LOG -> refreshLog()
             else -> {}
         }
+        syncBackCallback()
     }
 
     private fun openDrawer() {
         if (!::drawerOverlay.isInitialized || drawerOpen) return
         drawerOpen = true
+        syncBackCallback()
         updateActiveVoiceBadge()
         drawerOverlay.visibility = View.VISIBLE
         drawerScrim.alpha = 0f
@@ -332,11 +338,34 @@ class MainActivity : Activity() {
     private fun closeDrawer() {
         if (!::drawerOverlay.isInitialized || !drawerOpen) return
         drawerOpen = false
+        syncBackCallback()
         val w = dp(292).toFloat()
         drawerScrim.animate().alpha(0f).setDuration(170).start()
         drawerPanel.animate().translationX(-w).setDuration(190).withEndAction {
             if (!drawerOpen) drawerOverlay.visibility = View.GONE
         }.start()
+    }
+
+    private fun syncBackCallback() {
+        if (Build.VERSION.SDK_INT < 33) return
+        val need = drawerOpen || activeSubPage != null
+        try {
+            if (need && !backCallbackRegistered) {
+                val cb = backCallback ?: android.window.OnBackInvokedCallback {
+                    when {
+                        drawerOpen -> closeDrawer()
+                        activeSubPage != null -> selectTab(currentTab)
+                    }
+                }.also { backCallback = it }
+                onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, cb
+                )
+                backCallbackRegistered = true
+            } else if (!need && backCallbackRegistered) {
+                backCallback?.let { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) }
+                backCallbackRegistered = false
+            }
+        } catch (_: Exception) {}
     }
 
     private fun toggleDarkMode() {
@@ -364,6 +393,7 @@ class MainActivity : Activity() {
         }
     }
 
+    @SuppressLint("GestureBackNavigation")
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
         when {
@@ -1691,17 +1721,6 @@ class MainActivity : Activity() {
         label(
             guardCard,
             "চালু থাকলে আপনি অন্য অ্যাপ ব্যবহার করার সময় সাধারণ কল পুরো স্ক্রিনে পপ-আপ না করে নোটিফিকেশন বারেই ধরুন/কাটুন বাটনসহ থাকবে। লক অবস্থায়, VIP বা জরুরি কল (999/112) সবসময় পুরো স্ক্রিনে দেখাবে।",
-            12f, UiKit.TEXT_MUTED
-        )
-        check(
-            guardCard,
-            "স্ক্রিন বন্ধ রেখেই অটো আউটগোয়িং কল (আলো জ্বলবে না)",
-            Prefs.SCREEN_OFF_AUTO_CALL,
-            false
-        )
-        label(
-            guardCard,
-            "বাল্ক কিউ বা সার্ভার অটো কলের সময় স্ক্রিন বন্ধ থাকলেও অ্যাপ কল স্ক্রিন খুলবে না বা আলো জ্বালাবে না; শুধু CPU জাগিয়ে রেখে (PARTIAL_WAKE_LOCK) ব্যাকগ্রাউন্ডে ভয়েস শোনাবে। (ডিফল্ট ডায়ালার ও ব্যাটারি ছাড় চালু থাকা দরকার।)",
             12f, UiKit.TEXT_MUTED
         )
         check(

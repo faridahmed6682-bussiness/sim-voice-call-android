@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <style name="Theme.SimVoiceCall" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">#EEF3F0</item>
         <item name="android:statusBarColor">#062916</item>
         <item name="android:navigationBarColor">#FFFFFF</item>
-        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:windowLightNavigationBar" tools:targetApi="27">true</item>
         <item name="android:colorAccent">#15803D</item>
         <item name="android:textColorPrimary">#0B1F14</item>
         <item name="android:textColorSecondary">#3E5447</item>
@@ -15,7 +15,7 @@
         <item name="android:windowBackground">#0A120E</item>
         <item name="android:statusBarColor">#050C08</item>
         <item name="android:navigationBarColor">#101C15</item>
-        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:windowLightNavigationBar" tools:targetApi="27">false</item>
         <item name="android:colorAccent">#22C55E</item>
         <item name="android:textColorPrimary">#E6F4EC</item>
         <item name="android:textColorSecondary">#9CB5A6</item>

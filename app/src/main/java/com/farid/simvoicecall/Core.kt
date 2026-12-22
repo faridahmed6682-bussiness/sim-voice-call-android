@@ -722,3 +722,230 @@ object DncLogic {
     }
 }
 
+// ---------------------------------------------------------------- বাল্ক Gemini API Key পুল
+
+data class ApiKeyItem(
+    val id: String,
+    val label: String,
+    val key: String,
+    val enabled: Boolean = true,
+    val cooldownUntilMs: Long = 0L,
+    val lastError: String = ""
+)
+
+object ApiKeyPoolLogic {
+    fun maskKey(key: String): String {
+        val k = key.trim()
+        if (k.length <= 8) return "••••"
+        return k.take(4) + "••••" + k.takeLast(4)
+    }
+
+    /**
+     * একাধিক API key পার্স করে (লাইন / কমা / সেমিকোলন আলাদা)।
+     * ফরম্যাট সমর্থন: "AIza..." অথবা "অ্যাকাউন্ট-১:AIza..." অথবা "অ্যাকাউন্ট-১|AIza..."
+     */
+    fun parseBulkInput(raw: String, existingKeys: Set<String> = emptySet(),
+                       startCounter: Int = 1): Pair<List<ApiKeyItem>, Int> {
+        val seen = existingKeys.toMutableSet()
+        val added = ArrayList<ApiKeyItem>()
+        var invalid = 0
+        var idx = startCounter
+        val parts = raw.split(Regex("[\\r\\n,;]+"))
+        for (part in parts) {
+            val clean = part.trim()
+            if (clean.isEmpty()) continue
+            val (rawLabel, rawKey) = when {
+                clean.contains('|') -> {
+                    val split = clean.split('|', limit = 2)
+                    split[0].trim() to split[1].trim()
+                }
+                clean.contains(':') -> {
+                    val split = clean.split(':', limit = 2)
+                    split[0].trim() to split[1].trim()
+                }
+                else -> "" to clean
+            }
+            val key = rawKey.trim()
+            if (key.length < 12 || key.contains(' ')) {
+                invalid++
+                continue
+            }
+            if (!seen.add(key)) continue
+            val label = rawLabel.ifBlank { "Key #$idx" }
+            added.add(ApiKeyItem(id = "gk_${idx}_${key.takeLast(4)}", label = label, key = key))
+            idx++
+        }
+        return added to invalid
+    }
+
+    /**
+     * সক্রিয় ও cooldown শেষ হওয়া key গুলো round-robin ক্রমে দেয়।
+     * সব key cooldown-এ থাকলে সবচেয়ে আগে শেষ হবে এমন key-টি fallback হিসেবে দেয়।
+     */
+    fun pickCandidates(
+        items: List<ApiKeyItem>,
+        nowMs: Long,
+        startIndex: Int
+    ): List<ApiKeyItem> {
+        val enabled = items.filter { it.enabled && it.key.isNotBlank() }
+        if (enabled.isEmpty()) return emptyList()
+        val size = enabled.size
+        val start = ((startIndex % size) + size) % size
+        val rotated = (0 until size).map { i -> enabled[(start + i) % size] }
+        val ready = rotated.filter { it.cooldownUntilMs <= nowMs }
+        return if (ready.isNotEmpty()) ready
+        else rotated.sortedBy { it.cooldownUntilMs }
+    }
+
+    fun shouldFailover(httpCode: Int): Boolean =
+        httpCode == 429 || httpCode == 401 || httpCode == 403 || httpCode in 500..599
+
+    fun cooldownDurationMs(httpCode: Int): Long = when (httpCode) {
+        429 -> 60_000L
+        401, 403 -> 300_000L
+        in 500..599 -> 15_000L
+        else -> 10_000L
+    }
+}
+
+// ---------------------------------------------------------------- AI অটো-রিসিভ সময়সূচি
+
+object AiScheduleLogic {
+    /**
+     * দিনে (যেমন ৯–১৭) অথবা রাতে (যেমন ২১–৯) — দুই ধরনের সময়সীমাই সমর্থন করে।
+     */
+    fun isWithinWindow(hourOfDay: Int, enabled: Boolean, startHour: Int, endHour: Int): Boolean {
+        if (!enabled) return true
+        val h = hourOfDay.coerceIn(0, 23)
+        val s = startHour.coerceIn(0, 23)
+        val e = endHour.coerceIn(0, 23)
+        if (s == e) return true
+        return if (s < e) h in s until e
+        else h >= s || h < e
+    }
+}
+
+// ---------------------------------------------------------------- VIP / জরুরি বাইপাস
+
+object VipBypassLogic {
+    fun isVip(rawPhone: String, vipNumbers: Set<String>): Boolean {
+        if (vipNumbers.isEmpty()) return false
+        val rawDigits = rawPhone.filter { it.isDigit() }
+        if (rawDigits.isEmpty()) return false
+        val tail = rawDigits.takeLast(11)
+        return vipNumbers.any { v ->
+            val vd = v.filter { it.isDigit() }
+            vd.isNotEmpty() && (vd == rawDigits || vd.takeLast(11) == tail)
+        }
+    }
+}
+
+// ---------------------------------------------------------------- ক্যাম্পেইন প্রোফাইল
+
+data class CampaignProfile(
+    val id: String,
+    val name: String,
+    val template: String,
+    val voiceSource: String,
+    val repeat: Int,
+    val delaySec: Int,
+    val aiGreeting: String,
+    val aiSystemPrompt: String
+)
+
+// ---------------------------------------------------------------- স্ট্রাকচার্ড AI কল সারাংশ
+
+data class StructuredCallSummary(
+    val summary: String,
+    val callerName: String = "",
+    val orderOrTopic: String = "",
+    val callbackNeeded: Boolean = false
+) {
+    companion object {
+        fun parseFromText(raw: String): StructuredCallSummary {
+            val trimmed = raw.trim()
+                .removePrefix("```json")
+                .removePrefix("```")
+                .removeSuffix("```")
+                .trim()
+            val start = trimmed.indexOf('{')
+            val end = trimmed.lastIndexOf('}')
+            if (start >= 0 && end > start) {
+                val jsonSlice = trimmed.substring(start, end + 1)
+                val parsed = try { MiniJson.parse(jsonSlice) as? Map<*, *> } catch (e: Exception) { null }
+                if (parsed != null) {
+                    val summary = parsed["summary"]?.toString()?.trim().orEmpty()
+                    val name = parsed["callerName"]?.toString()?.trim().orEmpty()
+                    val topic = parsed["orderOrTopic"]?.toString()?.trim().orEmpty()
+                    val cbRaw = parsed["callbackNeeded"]
+                    val cb = when (cbRaw) {
+                        is Boolean -> cbRaw
+                        is String -> cbRaw.equals("true", true) || cbRaw.equals("yes", true) || cbRaw == "হ্যাঁ"
+                        else -> false
+                    }
+                    if (summary.isNotEmpty() || name.isNotEmpty() || topic.isNotEmpty()) {
+                        return StructuredCallSummary(
+                            summary = summary.ifBlank { topic },
+                            callerName = name,
+                            orderOrTopic = topic,
+                            callbackNeeded = cb
+                        )
+                    }
+                }
+            }
+            return StructuredCallSummary(summary = trimmed.take(240))
+        }
+    }
+}
+
+// ---------------------------------------------------------------- একীভূত রিপোর্ট CSV
+
+data class UnifiedAiRow(
+    val callerName: String,
+    val callerNumber: String,
+    val durationSec: Long,
+    val turns: Int,
+    val orderOrTopic: String,
+    val callbackNeeded: Boolean,
+    val startedAtMs: Long,
+    val summary: String
+)
+
+object UnifiedReportCsv {
+    fun build(outgoing: List<QueueEntry>, incomingAi: List<UnifiedAiRow>): String {
+        fun esc(s: String): String =
+            if (s.any { it == ',' || it == '"' || it == '\n' }) "\"" + s.replace("\"", "\"\"") + "\"" else s
+        val sb = StringBuilder()
+        sb.append('\uFEFF')
+        sb.append("direction,name,number,status,duration_sec,turns,order_or_topic,callback_needed,timestamp,summary_or_note\n")
+        for (e in outgoing) {
+            sb.append("outgoing,")
+                .append(esc(e.name)).append(',')
+                .append(esc(e.phone)).append(',')
+                .append(e.status.name.lowercase()).append(',')
+                .append(e.durationSec).append(',')
+                .append(e.attempts).append(',')
+                .append(',') // order_or_topic
+                .append(if (e.followUpAtMs > 0) "yes" else "no").append(',')
+                .append(if (e.lastCallAtMs > 0) java.time.Instant.ofEpochMilli(e.lastCallAtMs).toString() else "")
+                .append(',')
+                .append(esc(e.note)).append('\n')
+        }
+        for (a in incomingAi) {
+            sb.append("incoming_ai,")
+                .append(esc(a.callerName)).append(',')
+                .append(esc(a.callerNumber)).append(',')
+                .append("ai_handled").append(',')
+                .append(a.durationSec).append(',')
+                .append(a.turns).append(',')
+                .append(esc(a.orderOrTopic)).append(',')
+                .append(if (a.callbackNeeded) "yes" else "no").append(',')
+                .append(if (a.startedAtMs > 0) java.time.Instant.ofEpochMilli(a.startedAtMs).toString() else "")
+                .append(',')
+                .append(esc(a.summary)).append('\n')
+        }
+        return sb.toString()
+    }
+}
+
+

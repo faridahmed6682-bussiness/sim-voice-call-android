@@ -14,7 +14,10 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.telecom.Call
 import android.telecom.VideoProfile
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import java.io.File
+import java.util.Calendar
 import java.util.concurrent.Executors
 
 /**
@@ -58,7 +61,10 @@ object IncomingAiAgent {
     private val history = ArrayList<GeminiClient.ChatMessage>()
     private val listeners = ArrayList<() -> Unit>()
     private var maxCallRunnable: Runnable? = null
+    private var slowHintRunnable: Runnable? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    private var lastKeyLabel = ""
+    private var lastModelUsed = ""
 
     fun addListener(l: () -> Unit) {
         if (!listeners.contains(l)) listeners.add(l)
@@ -126,15 +132,30 @@ object IncomingAiAgent {
         val enabled = Prefs.getBool(ctx, Prefs.AI_INCOMING_ENABLED, false)
         val autoAnswer = Prefs.getBool(ctx, Prefs.AI_AUTO_ANSWER, false)
         if (!enabled || !autoAnswer) return
-        if (!SecureStore.hasGeminiKey(ctx)) {
-            AppLog.add(ctx, "ইনকামিং AI অটো-রিসিভ: Gemini API key সেভ করা নেই")
+        val num = call.details?.handle?.schemeSpecificPart ?: "অজানা নম্বর"
+        // VIP / জরুরি বাইপাস: এই নম্বরে AI অটো-রিসিভ করবে না
+        if (VipStore.isVip(ctx, num)) {
+            AppLog.add(ctx, "VIP বাইপাস ($num): সরাসরি রিং বাজছে, AI অটো-রিসিভ করেনি")
+            return
+        }
+        // সময়সূচি চেক: নির্ধারিত সময়ের বাইরে AI অটো-রিসিভ বন্ধ
+        val schedOn = Prefs.getBool(ctx, Prefs.AI_SCHEDULE_ENABLED, false)
+        val sHour = Prefs.getInt(ctx, Prefs.AI_SCHEDULE_START_HOUR, 21)
+        val eHour = Prefs.getInt(ctx, Prefs.AI_SCHEDULE_END_HOUR, 9)
+        val nowHour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        if (!AiScheduleLogic.isWithinWindow(nowHour, schedOn, sHour, eHour)) {
+            AppLog.add(ctx, "AI সময়সূচির বাইরে ($nowHour:00) — সরাসরি রিং বাজছে")
+            return
+        }
+        if (!GeminiKeyPoolStore.hasAnyEnabledKey(ctx)) {
+            AppLog.add(ctx, "ইনকামিং AI অটো-রিসিভ: কোনো সক্রিয় Gemini API key সেভ করা নেই")
             return
         }
         val delaySec = Prefs.getInt(ctx, Prefs.AI_AUTO_ANSWER_DELAY_SEC, 3).coerceIn(1, 20)
         cancelAutoAnswer()
         appCtx = ctx.applicationContext
         activeCall = call
-        callerNumber = call.details?.handle?.schemeSpecificPart ?: "অজানা নম্বর"
+        callerNumber = num
         acquireWakeLock(ctx)
         wakeInCallUi(ctx)
         setPhase(Phase.AUTO_COUNTDOWN, "AI ${delaySec} সেকেন্ডে কল ধরবে…")
@@ -149,7 +170,7 @@ object IncomingAiAgent {
 
     /** রিং হওয়া কল ধরে সাথে সাথে Gemini কথোপকথন শুরু করে। */
     fun answerAndStart(ctx: Context, call: Call): Boolean {
-        if (!SecureStore.hasGeminiKey(ctx)) {
+        if (!GeminiKeyPoolStore.hasAnyEnabledKey(ctx)) {
             AppLog.add(ctx, "Gemini API key সেভ করা নেই — 'আরও' ট্যাবে গিয়ে key সেভ করুন")
             return false
         }
@@ -178,7 +199,7 @@ object IncomingAiAgent {
     /** চলমান যেকোনো নন-বাল্ক কলে Gemini অ্যাসিস্ট্যান্ট চালু করে। */
     fun startForCall(ctx: Context, call: Call): Boolean {
         if (CallEngine.isSessionCall(call)) return false
-        if (!SecureStore.hasGeminiKey(ctx)) {
+        if (!GeminiKeyPoolStore.hasAnyEnabledKey(ctx)) {
             AppLog.add(ctx, "Gemini API key সেভ করা নেই — 'আরও' ট্যাবে key সেভ করুন")
             return false
         }
@@ -195,6 +216,8 @@ object IncomingAiAgent {
         silentRetries = 0
         userTurns = 0
         partialText = ""
+        lastKeyLabel = ""
+        lastModelUsed = ""
         synchronized(history) { history.clear() }
 
         acquireWakeLock(ctx)
@@ -306,22 +329,22 @@ object IncomingAiAgent {
                 if (endCallAfter) {
                     finishCallGracefully()
                 } else {
-                    // স্পিকার ইকো থামার জন্য ৪৫০ms বিরতি দিয়ে শুনতে শুরু করি
-                    scheduleListen(ctx, myRun, 450L)
+                    // স্পিকার ইকো থামার জন্য কাস্টম গ্যাপ (৩০০–১০০০ms)
+                    val echoGap = Prefs.getInt(ctx, Prefs.AI_ECHO_GAP_MS, 450).toLong().coerceIn(250L, 1200L)
+                    scheduleListen(ctx, myRun, echoGap)
                 }
             }
         }
 
         val voiceMode = Prefs.getString(ctx, Prefs.AI_VOICE_MODE, "DEVICE_TTS")
         if (voiceMode == "GEMINI_TTS") {
-            val key = SecureStore.geminiKey(ctx)
             val ttsModel = Prefs.getString(ctx, Prefs.GEMINI_TTS_MODEL, GeminiClient.FALLBACK_TTS_MODELS[0])
             val voiceName = Prefs.getString(ctx, Prefs.GEMINI_VOICE, "Kore")
-            if (key.isNotEmpty() && !GeminiClient.isProModel(ttsModel)) {
+            if (GeminiKeyPoolStore.hasAnyEnabledKey(ctx) && !GeminiClient.isProModel(ttsModel) && isOnline(ctx)) {
                 io.execute {
                     try {
                         val wavFile = File(ctx.cacheDir, "ai_reply_${System.currentTimeMillis()}.wav")
-                        GeminiClient.synthesizeTts(key, ttsModel, text, voiceName, wavFile)
+                        GeminiClient.synthesizeTtsWithFailover(ctx, ttsModel, text, voiceName, wavFile)
                         handler.post {
                             if (!active || myRun != runId) {
                                 try { wavFile.delete() } catch (e: Exception) {}
@@ -349,6 +372,27 @@ object IncomingAiAgent {
             }
         }
         speakWithDeviceTts(ctx, myRun, text, onSpoken)
+    }
+
+    private fun isOnline(ctx: Context): Boolean = try {
+        val cm = ctx.getSystemService(ConnectivityManager::class.java)
+        val nw = cm?.activeNetwork
+        val caps = cm?.getNetworkCapabilities(nw)
+        caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    } catch (e: Exception) { true }
+
+    private fun lookupCallerContext(ctx: Context, rawPhone: String): String {
+        val tail = rawPhone.filter { it.isDigit() }.takeLast(11)
+        if (tail.isEmpty()) return ""
+        val match = QueueStore.load(ctx).firstOrNull {
+            it.phone.filter { c -> c.isDigit() }.takeLast(11) == tail
+        } ?: return ""
+        return buildString {
+            append("\nজানা কলারের তথ্য (আগের কিউ থেকে): ")
+            if (match.name.isNotBlank()) append("নাম=${match.name}, ")
+            append("স্ট্যাটাস=${match.status.name.lowercase()}")
+            if (match.note.isNotBlank()) append(", নোট=${match.note}")
+        }
     }
 
     private fun speakWithDeviceTts(ctx: Context, myRun: Long, text: String, onSpoken: () -> Unit) {
@@ -481,34 +525,70 @@ object IncomingAiAgent {
         setPhase(Phase.THINKING, "Gemini উত্তর তৈরি করছে…")
         AppLog.add(ctx, "কলার: $heard")
 
-        val key = SecureStore.geminiKey(ctx)
-        if (key.isEmpty()) {
-            speakThen(ctx, myRun, "দুঃখিত, এই মুহূর্তে এআই সংযোগ চালু নেই।", endCallAfter = true)
+        val offlineMsg = Prefs.getString(
+            ctx, Prefs.AI_OFFLINE_MESSAGE,
+            "দুঃখিত, এই মুহূর্তে ইন্টারনেট বা সার্ভার ধীর থাকায় উত্তর দিতে পারছি না। আপনার নম্বরটি রেখে দিলাম, দ্রুত কল ব্যাক করা হবে। ধন্যবাদ।"
+        ).ifBlank { "দুঃখিত, এই মুহূর্তে ইন্টারনেট সমস্যা হচ্ছে। দ্রুত কল ব্যাক করা হবে।" }
+
+        if (!isOnline(ctx)) {
+            AppLog.add(ctx, "ইন্টারনেট নেই — অফলাইন ফলব্যাক বার্তা বাজছে")
+            synchronized(history) { history.add(GeminiClient.ChatMessage("model", offlineMsg)) }
+            speakThen(ctx, myRun, offlineMsg, endCallAfter = true)
             return
         }
+
+        if (!GeminiKeyPoolStore.hasAnyEnabledKey(ctx)) {
+            speakThen(ctx, myRun, offlineMsg, endCallAfter = true)
+            return
+        }
+
         val model = Prefs.getString(ctx, Prefs.GEMINI_TEXT_MODEL, GeminiClient.FALLBACK_TEXT_MODELS[0])
         val basePrompt = Prefs.getString(ctx, Prefs.AI_SYSTEM_PROMPT, GeminiClient.DEFAULT_INCOMING_SYSTEM_PROMPT)
             .ifBlank { GeminiClient.DEFAULT_INCOMING_SYSTEM_PROMPT }
-        val systemPrompt = "$basePrompt\nকলারের নম্বর: $callerNumber"
+        val knownCtx = lookupCallerContext(ctx, callerNumber)
+        val systemPrompt = "$basePrompt\nকলারের নম্বর: $callerNumber$knownCtx"
         val snapshot = transcriptSnapshot()
+
+        val timeoutSec = Prefs.getInt(ctx, Prefs.AI_TIMEOUT_SEC, 8).coerceIn(4, 20)
+        var responded = false
+        slowHintRunnable?.let { handler.removeCallbacks(it) }
+        slowHintRunnable = Runnable {
+            if (!responded && active && myRun == runId) {
+                responded = true
+                AppLog.add(ctx, "Gemini উত্তর ধীর (${timeoutSec}সে.) — অফলাইন ফলব্যাক বাজছে")
+                synchronized(history) { history.add(GeminiClient.ChatMessage("model", offlineMsg)) }
+                speakThen(ctx, myRun, offlineMsg, endCallAfter = true)
+            }
+        }.also { handler.postDelayed(it, timeoutSec * 1000L) }
 
         io.execute {
             try {
-                val rawReply = GeminiClient.generateChatReply(key, model, systemPrompt, snapshot)
-                val (cleanReply, shouldEnd) = GeminiClient.cleanReplyForSpeech(rawReply)
+                val res = GeminiClient.generateChatReplyWithFailover(
+                    ctx, model, systemPrompt, snapshot,
+                    onSwitch = { msg -> handler.post { AppLog.add(ctx, msg) } }
+                )
+                lastKeyLabel = res.keyLabel
+                lastModelUsed = res.modelUsed
+                val (cleanReply, shouldEnd) = GeminiClient.cleanReplyForSpeech(res.value)
                 val spoken = cleanReply.ifBlank { "জি, বুঝতে পেরেছি। আর কিছু বলার আছে?" }
                 handler.post {
-                    if (!active || myRun != runId) return@post
+                    slowHintRunnable?.let { handler.removeCallbacks(it) }
+                    slowHintRunnable = null
+                    if (responded || !active || myRun != runId) return@post
+                    responded = true
                     synchronized(history) { history.add(GeminiClient.ChatMessage("model", spoken)) }
-                    AppLog.add(ctx, "Gemini: $spoken")
+                    AppLog.add(ctx, "Gemini [${res.keyLabel}/${res.modelUsed}]: $spoken")
                     speakThen(ctx, myRun, spoken, endCallAfter = shouldEnd)
                 }
             } catch (e: Exception) {
                 handler.post {
-                    if (!active || myRun != runId) return@post
-                    AppLog.add(ctx, "Gemini উত্তর সমস্যা: ${e.message}")
-                    speakThen(ctx, myRun, "দুঃখিত, একটু সমস্যা হচ্ছে। আপনি আরেকবার বলুন অথবা মেসেজ রেখে দিন।",
-                        endCallAfter = false)
+                    slowHintRunnable?.let { handler.removeCallbacks(it) }
+                    slowHintRunnable = null
+                    if (responded || !active || myRun != runId) return@post
+                    responded = true
+                    AppLog.add(ctx, "Gemini সব key/মডেল সমস্যা: ${e.message}")
+                    synchronized(history) { history.add(GeminiClient.ChatMessage("model", offlineMsg)) }
+                    speakThen(ctx, myRun, offlineMsg, endCallAfter = true)
                 }
             }
         }
@@ -562,6 +642,8 @@ object IncomingAiAgent {
         partialText = ""
         maxCallRunnable?.let { handler.removeCallbacks(it) }
         maxCallRunnable = null
+        slowHintRunnable?.let { handler.removeCallbacks(it) }
+        slowHintRunnable = null
         destroyRecognizer()
         VoicePlayer.stop()
         if (ctx != null) restoreMediaVolume(ctx)
@@ -571,17 +653,24 @@ object IncomingAiAgent {
         if (saveLog && wasActive && ctx != null && turns > 0) {
             val durSec = if (started > 0L) ((System.currentTimeMillis() - started) / 1000L).coerceAtLeast(0L) else 0L
             val recId = "ai_${System.currentTimeMillis()}"
-            val key = SecureStore.geminiKey(ctx)
             val model = Prefs.getString(ctx, Prefs.GEMINI_TEXT_MODEL, GeminiClient.FALLBACK_TEXT_MODELS[0])
+            val usedKeyLbl = lastKeyLabel
+            val usedMdl = lastModelUsed
             io.execute {
-                val summary = if (key.isNotEmpty()) {
+                val structured = if (GeminiKeyPoolStore.hasAnyEnabledKey(ctx) && isOnline(ctx)) {
                     try {
-                        GeminiClient.summarizeCall(key, model, number, snapshot)
+                        GeminiClient.summarizeCallStructured(ctx, model, number, snapshot)
                     } catch (e: Exception) {
-                        snapshot.filter { it.role == "user" }.joinToString(" / ") { it.text }.take(180)
+                        StructuredCallSummary(
+                            summary = snapshot.filter { it.role == "user" }.joinToString(" / ") { it.text }.take(180),
+                            callbackNeeded = true
+                        )
                     }
                 } else {
-                    snapshot.filter { it.role == "user" }.joinToString(" / ") { it.text }.take(180)
+                    StructuredCallSummary(
+                        summary = snapshot.filter { it.role == "user" }.joinToString(" / ") { it.text }.take(180),
+                        callbackNeeded = true
+                    )
                 }
                 AiCallLogStore.add(
                     ctx,
@@ -591,8 +680,13 @@ object IncomingAiAgent {
                         startedAtMs = started,
                         durationSec = durSec,
                         turns = turns,
-                        summary = summary.ifBlank { reason },
-                        transcript = snapshot
+                        summary = structured.summary.ifBlank { reason },
+                        transcript = snapshot,
+                        callerName = structured.callerName,
+                        orderOrTopic = structured.orderOrTopic,
+                        callbackNeeded = structured.callbackNeeded,
+                        apiKeyLabel = usedKeyLbl,
+                        modelUsed = usedMdl
                     )
                 )
                 handler.post {

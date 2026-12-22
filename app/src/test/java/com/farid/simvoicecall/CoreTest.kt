@@ -237,4 +237,64 @@ class CoreTest {
         assertEquals("জি, ডেলিভারি আগামীকাল যাবে। আপনার ঠিকানাটি বলবেন?", clean2)
         assertTrue(!end2)
     }
+
+    @Test fun bulkKeyPoolRotationAndCooldown() {
+        val raw = """
+            শপ১:AIzaSyKeyOne123456
+            AIzaSyKeyTwo987654,শপ৩|AIzaSyKeyThree5555
+            bad
+            AIzaSyKeyOne123456
+        """.trimIndent()
+        val (added, invalid) = ApiKeyPoolLogic.parseBulkInput(raw)
+        assertEquals(3, added.size)
+        assertEquals(1, invalid)
+        assertEquals("শপ১", added[0].label)
+        assertEquals("Key #2", added[1].label)
+        assertEquals("শপ৩", added[2].label)
+        assertEquals("AIza••••3456", ApiKeyPoolLogic.maskKey(added[0].key))
+
+        val cooled = listOf(
+            added[0].copy(cooldownUntilMs = 5_000L),
+            added[1],
+            added[2]
+        )
+        val picked = ApiKeyPoolLogic.pickCandidates(cooled, nowMs = 1_000L, startIndex = 0)
+        assertEquals(2, picked.size)
+        assertEquals(added[1].id, picked[0].id)
+        assertTrue(ApiKeyPoolLogic.shouldFailover(429))
+        assertTrue(ApiKeyPoolLogic.shouldFailover(403))
+        assertTrue(!ApiKeyPoolLogic.shouldFailover(400))
+    }
+
+    @Test fun aiScheduleAndVipBypass() {
+        // রাত ২১টা থেকে সকাল ৯টা পর্যন্ত (overnight)
+        assertTrue(AiScheduleLogic.isWithinWindow(22, enabled = true, startHour = 21, endHour = 9))
+        assertTrue(AiScheduleLogic.isWithinWindow(8, enabled = true, startHour = 21, endHour = 9))
+        assertTrue(!AiScheduleLogic.isWithinWindow(12, enabled = true, startHour = 21, endHour = 9))
+        assertTrue(AiScheduleLogic.isWithinWindow(12, enabled = false, startHour = 21, endHour = 9))
+
+        assertTrue(VipBypassLogic.isVip("01712345678", setOf("+8801712345678")))
+        assertTrue(!VipBypassLogic.isVip("01812345678", setOf("+8801712345678")))
+    }
+
+    @Test fun structuredSummaryAndUnifiedCsv() {
+        val rawJson = "```json\n{\"callerName\":\"রহিম\",\"orderOrTopic\":\"পার্সেল\",\"callbackNeeded\":true,\"summary\":\"ডেলিভারি সময় জানতে চেয়েছেন।\"}\n```"
+        val parsed = StructuredCallSummary.parseFromText(rawJson)
+        assertEquals("রহিম", parsed.callerName)
+        assertEquals("পার্সেল", parsed.orderOrTopic)
+        assertTrue(parsed.callbackNeeded)
+        assertEquals("ডেলিভারি সময় জানতে চেয়েছেন।", parsed.summary)
+
+        val fallback = StructuredCallSummary.parseFromText("কলার দাম জানতে চেয়েছেন")
+        assertEquals("কলার দাম জানতে চেয়েছেন", fallback.summary)
+
+        val csv = UnifiedReportCsv.build(
+            outgoing = listOf(QueueEntry("করিম", "+8801712345678", EntryStatus.ANSWERED, 1, 1000L)),
+            incomingAi = listOf(
+                UnifiedAiRow("রহিম", "+8801812345678", 35, 3, "পার্সেল", true, 2000L, "ডেলিভারি সময় জানতে চেয়েছেন।")
+            )
+        )
+        assertTrue(csv.contains("outgoing,করিম,+8801712345678,answered"))
+        assertTrue(csv.contains("incoming_ai,রহিম,+8801812345678,ai_handled,35,3,পার্সেল,yes"))
+    }
 }

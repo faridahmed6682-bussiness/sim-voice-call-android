@@ -72,6 +72,13 @@ object Prefs {
     const val AI_GREETING = "aiGreeting"
     const val AI_MAX_TURNS = "aiMaxTurns"
     const val AI_AUTO_SPEAKER = "aiAutoSpeaker"
+    const val AI_ECHO_GAP_MS = "aiEchoGapMs"
+    const val AI_TIMEOUT_SEC = "aiTimeoutSec"
+    const val AI_OFFLINE_MESSAGE = "aiOfflineMessage"
+    const val AI_SCHEDULE_ENABLED = "aiScheduleEnabled"
+    const val AI_SCHEDULE_START_HOUR = "aiScheduleStartHour"
+    const val AI_SCHEDULE_END_HOUR = "aiScheduleEndHour"
+    const val GEMINI_KEY_CURSOR = "geminiKeyCursor"
 
     fun calledOrderIds(ctx: Context): MutableSet<String> =
         (p(ctx).getStringSet(CALLED_ORDER_IDS, emptySet()) ?: emptySet()).toMutableSet()
@@ -111,7 +118,11 @@ object SecureStore {
     fun hasGeminiKey(ctx: Context): Boolean = geminiKey(ctx).isNotEmpty()
     fun removeGeminiKey(ctx: Context) = saveSecret(ctx, GEMINI_KEY, "")
 
+    fun saveGeminiKeyPoolJson(ctx: Context, json: String) = saveSecret(ctx, GEMINI_POOL_KEY, json)
+    fun geminiKeyPoolJson(ctx: Context): String = secret(ctx, GEMINI_POOL_KEY)
+
     private const val GEMINI_KEY = "geminiKeyEnc"
+    private const val GEMINI_POOL_KEY = "geminiKeyPoolEnc"
 
     private fun saveSecret(ctx: Context, name: String, plain: String) {
         if (plain.isBlank()) {
@@ -439,7 +450,7 @@ object TemplateStore {
     }
 }
 
-/** ইনকামিং Gemini AI কলের রেকর্ড ও সারাংশ। */
+/** ইনকামিং Gemini AI কলের রেকর্ড ও স্ট্রাকচার্ড সারাংশ। */
 data class AiCallRecord(
     val id: String,
     val callerNumber: String,
@@ -447,7 +458,12 @@ data class AiCallRecord(
     val durationSec: Long,
     val turns: Int,
     val summary: String,
-    val transcript: List<GeminiClient.ChatMessage>
+    val transcript: List<GeminiClient.ChatMessage>,
+    val callerName: String = "",
+    val orderOrTopic: String = "",
+    val callbackNeeded: Boolean = false,
+    val apiKeyLabel: String = "",
+    val modelUsed: String = ""
 )
 
 /** ইনকামিং AI কলের সারাংশ স্টোর — filesDir/ai_call_logs.json (সর্বশেষ ৫০টি)। */
@@ -476,7 +492,12 @@ object AiCallLogStore {
                     durationSec = (m["durationSec"] as? Number)?.toLong() ?: 0L,
                     turns = (m["turns"] as? Number)?.toInt() ?: msgs.count { it.role == "user" },
                     summary = m["summary"]?.toString() ?: "",
-                    transcript = msgs
+                    transcript = msgs,
+                    callerName = m["callerName"]?.toString() ?: "",
+                    orderOrTopic = m["orderOrTopic"]?.toString() ?: "",
+                    callbackNeeded = m["callbackNeeded"] == true,
+                    apiKeyLabel = m["apiKeyLabel"]?.toString() ?: "",
+                    modelUsed = m["modelUsed"]?.toString() ?: ""
                 )
             }
         } catch (e: Exception) {
@@ -502,6 +523,11 @@ object AiCallLogStore {
                 "durationSec" to r.durationSec,
                 "turns" to r.turns,
                 "summary" to r.summary,
+                "callerName" to r.callerName,
+                "orderOrTopic" to r.orderOrTopic,
+                "callbackNeeded" to r.callbackNeeded,
+                "apiKeyLabel" to r.apiKeyLabel,
+                "modelUsed" to r.modelUsed,
                 "transcript" to r.transcript.map { m ->
                     linkedMapOf<String, Any?>("role" to m.role, "text" to m.text)
                 }
@@ -510,5 +536,241 @@ object AiCallLogStore {
         File(ctx.filesDir, FILE_NAME).writeText(MiniJson.stringify(maps))
     }
 }
+
+/**
+ * এনক্রিপ্টেড বাল্ক Gemini API Key পুল।
+ * প্রতিটি key Android Keystore AES-GCM দিয়ে SecureStore-এ থাকে, কখনো লগ হয় না।
+ * পুল খালি থাকলে আগের সিঙ্গেল Gemini key স্বয়ংক্রিয়ভাবে ব্যবহৃত হয়।
+ */
+object GeminiKeyPoolStore {
+    private var cache: MutableList<ApiKeyItem>? = null
+
+    @Synchronized fun list(ctx: Context): List<ApiKeyItem> = load(ctx).toList()
+
+    @Synchronized private fun load(ctx: Context): MutableList<ApiKeyItem> {
+        cache?.let { return it }
+        val json = SecureStore.geminiKeyPoolJson(ctx)
+        val parsedList = if (json.isNotBlank()) {
+            try {
+                val raw = MiniJson.parse(json) as? List<*> ?: emptyList<Any?>()
+                raw.mapNotNull { item ->
+                    val m = item as? Map<*, *> ?: return@mapNotNull null
+                    val id = m["id"]?.toString() ?: return@mapNotNull null
+                    val key = m["key"]?.toString() ?: return@mapNotNull null
+                    ApiKeyItem(
+                        id = id,
+                        label = m["label"]?.toString() ?: "Key",
+                        key = key,
+                        enabled = m["enabled"] != false,
+                        cooldownUntilMs = (m["cooldownUntilMs"] as? Number)?.toLong() ?: 0L,
+                        lastError = m["lastError"]?.toString() ?: ""
+                    )
+                }.toMutableList()
+            } catch (e: Exception) { mutableListOf() }
+        } else mutableListOf()
+
+        // আগের সিঙ্গেল key থাকলে migration হিসেবে পুলে রাখি
+        val legacy = SecureStore.geminiKey(ctx)
+        if (parsedList.isEmpty() && legacy.isNotEmpty()) {
+            parsedList.add(ApiKeyItem(id = "gk_legacy", label = "প্রাথমিক Key", key = legacy))
+        }
+        cache = parsedList
+        return parsedList
+    }
+
+    @Synchronized private fun save(ctx: Context, items: List<ApiKeyItem>) {
+        if (items.isEmpty()) {
+            SecureStore.saveGeminiKeyPoolJson(ctx, "")
+            return
+        }
+        val maps = items.map {
+            linkedMapOf<String, Any?>(
+                "id" to it.id,
+                "label" to it.label,
+                "key" to it.key,
+                "enabled" to it.enabled,
+                "cooldownUntilMs" to it.cooldownUntilMs,
+                "lastError" to it.lastError
+            )
+        }
+        SecureStore.saveGeminiKeyPoolJson(ctx, MiniJson.stringify(maps))
+    }
+
+    @Synchronized fun addBulk(ctx: Context, rawText: String): Pair<Int, Int> {
+        val list = load(ctx)
+        val existing = list.map { it.key }.toSet()
+        val (added, invalid) = ApiKeyPoolLogic.parseBulkInput(rawText, existing, list.size + 1)
+        if (added.isNotEmpty()) {
+            list.addAll(added)
+            save(ctx, list)
+            // fallback compatibility এর জন্য প্রথম সক্রিয় key সিঙ্গেল স্লটেও রাখি
+            if (!SecureStore.hasGeminiKey(ctx)) SecureStore.saveGeminiKey(ctx, added.first().key)
+        }
+        return added.size to invalid
+    }
+
+    @Synchronized fun toggle(ctx: Context, id: String, enabled: Boolean) {
+        val list = load(ctx)
+        val idx = list.indexOfFirst { it.id == id }
+        if (idx >= 0) {
+            list[idx] = list[idx].copy(enabled = enabled, lastError = if (enabled) "" else list[idx].lastError)
+            save(ctx, list)
+        }
+    }
+
+    @Synchronized fun remove(ctx: Context, id: String) {
+        val list = load(ctx)
+        val removed = list.removeAll { it.id == id }
+        if (removed) save(ctx, list)
+    }
+
+    @Synchronized fun resetCooldowns(ctx: Context) {
+        val list = load(ctx)
+        for (i in list.indices) {
+            list[i] = list[i].copy(cooldownUntilMs = 0L, lastError = "")
+        }
+        save(ctx, list)
+    }
+
+    @Synchronized fun clear(ctx: Context) {
+        cache = mutableListOf()
+        SecureStore.saveGeminiKeyPoolJson(ctx, "")
+        SecureStore.removeGeminiKey(ctx)
+    }
+
+    @Synchronized fun hasAnyEnabledKey(ctx: Context): Boolean =
+        load(ctx).any { it.enabled && it.key.isNotBlank() } || SecureStore.hasGeminiKey(ctx)
+
+    @Synchronized fun nextCandidates(ctx: Context): List<ApiKeyItem> {
+        val list = load(ctx)
+        val cursor = Prefs.getInt(ctx, Prefs.GEMINI_KEY_CURSOR, 0)
+        val candidates = ApiKeyPoolLogic.pickCandidates(list, System.currentTimeMillis(), cursor)
+        if (list.isNotEmpty()) {
+            Prefs.putInt(ctx, Prefs.GEMINI_KEY_CURSOR, (cursor + 1) % list.size)
+        }
+        return candidates
+    }
+
+    @Synchronized fun markError(ctx: Context, id: String, httpCode: Int, message: String) {
+        val list = load(ctx)
+        val idx = list.indexOfFirst { it.id == id }
+        if (idx >= 0) {
+            val until = System.currentTimeMillis() + ApiKeyPoolLogic.cooldownDurationMs(httpCode)
+            list[idx] = list[idx].copy(cooldownUntilMs = until, lastError = message.take(80))
+            save(ctx, list)
+        }
+    }
+
+    @Synchronized fun markSuccess(ctx: Context, id: String) {
+        val list = load(ctx)
+        val idx = list.indexOfFirst { it.id == id }
+        if (idx >= 0 && (list[idx].cooldownUntilMs > 0L || list[idx].lastError.isNotEmpty())) {
+            list[idx] = list[idx].copy(cooldownUntilMs = 0L, lastError = "")
+            save(ctx, list)
+        }
+    }
+}
+
+/** VIP / জরুরি বাইপাস নম্বর তালিকা (এই নম্বরগুলোতে AI অটো-রিসিভ করবে না)। */
+object VipStore {
+    private var cache: MutableSet<String>? = null
+
+    @Synchronized fun load(ctx: Context): MutableSet<String> {
+        cache?.let { return it }
+        val f = File(ctx.filesDir, "vip.json")
+        val set = HashSet<String>()
+        if (f.exists()) {
+            try {
+                val arr = MiniJson.parse(f.readText()) as? List<*>
+                arr?.forEach { it?.toString()?.trim()?.takeIf { s -> s.isNotEmpty() }?.let { s -> set.add(s) } }
+            } catch (e: Exception) {}
+        }
+        cache = set
+        return set
+    }
+
+    @Synchronized private fun save(ctx: Context, set: Set<String>) {
+        File(ctx.filesDir, "vip.json").writeText(MiniJson.stringify(set.toList()))
+    }
+
+    @Synchronized fun isVip(ctx: Context, rawPhone: String): Boolean =
+        VipBypassLogic.isVip(rawPhone, load(ctx))
+
+    @Synchronized fun addText(ctx: Context, rawText: String): Int {
+        val set = load(ctx)
+        var added = 0
+        rawText.split(Regex("[\\r\\n,;\\s]+")).forEach { token ->
+            val clean = token.trim()
+            if (clean.length < 3) return@forEach
+            val norm = (BdPhone.validate(clean) as? PhoneResult.Ok)?.e164 ?: clean
+            if (set.add(norm)) added++
+        }
+        save(ctx, set)
+        return added
+    }
+
+    @Synchronized fun remove(ctx: Context, phone: String) {
+        val set = load(ctx)
+        if (set.remove(phone)) save(ctx, set)
+    }
+
+    @Synchronized fun clear(ctx: Context) {
+        load(ctx).clear()
+        save(ctx, emptySet())
+    }
+}
+
+/** একাধিক ব্যবসায়িক ক্যাম্পেইন প্রোফাইল স্টোর। */
+object CampaignProfileStore {
+    private const val FILE_NAME = "campaigns.json"
+
+    @Synchronized fun list(ctx: Context): List<CampaignProfile> {
+        val f = File(ctx.filesDir, FILE_NAME)
+        if (!f.exists()) return emptyList()
+        return try {
+            val raw = MiniJson.parse(f.readText()) as? List<*> ?: return emptyList()
+            raw.mapNotNull { item ->
+                val m = item as? Map<*, *> ?: return@mapNotNull null
+                val id = m["id"]?.toString() ?: return@mapNotNull null
+                CampaignProfile(
+                    id = id,
+                    name = m["name"]?.toString() ?: "প্রোফাইল",
+                    template = m["template"]?.toString() ?: Scripts.DEFAULT_TEMPLATE,
+                    voiceSource = m["voiceSource"]?.toString() ?: "TTS",
+                    repeat = (m["repeat"] as? Number)?.toInt() ?: 1,
+                    delaySec = (m["delaySec"] as? Number)?.toInt() ?: 10,
+                    aiGreeting = m["aiGreeting"]?.toString() ?: GeminiClient.DEFAULT_INCOMING_GREETING,
+                    aiSystemPrompt = m["aiSystemPrompt"]?.toString() ?: GeminiClient.DEFAULT_INCOMING_SYSTEM_PROMPT
+                )
+            }
+        } catch (e: Exception) { emptyList() }
+    }
+
+    @Synchronized fun saveProfile(ctx: Context, profile: CampaignProfile) {
+        val updated = list(ctx).filter { it.id != profile.id } + profile
+        saveAll(ctx, updated)
+    }
+
+    @Synchronized fun delete(ctx: Context, id: String) {
+        saveAll(ctx, list(ctx).filter { it.id != id })
+    }
+
+    private fun saveAll(ctx: Context, items: List<CampaignProfile>) {
+        val maps = items.map {
+            linkedMapOf<String, Any?>(
+                "id" to it.id,
+                "name" to it.name,
+                "template" to it.template,
+                "voiceSource" to it.voiceSource,
+                "repeat" to it.repeat,
+                "delaySec" to it.delaySec,
+                "aiGreeting" to it.aiGreeting,
+                "aiSystemPrompt" to it.aiSystemPrompt
+            )
+        }
+        File(ctx.filesDir, FILE_NAME).writeText(MiniJson.stringify(maps))
+    }
+}
+
 
 

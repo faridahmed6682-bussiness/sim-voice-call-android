@@ -10,6 +10,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.media.MediaRecorder
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -94,6 +96,7 @@ class MainActivity : Activity() {
     private lateinit var serverUrlField: EditText
     private lateinit var simSpinner: Spinner
     private lateinit var geminiKeyField: EditText
+    private lateinit var geminiKeysBox: LinearLayout
     private lateinit var geminiTopicField: EditText
     private lateinit var geminiTextModelSpinner: Spinner
     private lateinit var geminiTtsModelSpinner: Spinner
@@ -101,7 +104,16 @@ class MainActivity : Activity() {
     private lateinit var aiPromptField: EditText
     private lateinit var aiDelayField: EditText
     private lateinit var aiMaxTurnsField: EditText
+    private lateinit var aiEchoLabel: TextView
+    private lateinit var aiTimeoutField: EditText
+    private lateinit var aiOfflineField: EditText
+    private lateinit var aiSchedStartField: EditText
+    private lateinit var aiSchedEndField: EditText
+    private lateinit var vipPasteField: EditText
+    private lateinit var vipStatusText: TextView
     private lateinit var aiLogsBox: LinearLayout
+    private lateinit var diagBox: LinearLayout
+    private lateinit var profileSpinner: Spinner
     private var geminiTextModels: List<String> = GeminiClient.FALLBACK_TEXT_MODELS
     private var geminiTtsModels: List<String> = GeminiClient.FALLBACK_TTS_MODELS
     private var simHandles: List<Pair<android.telecom.PhoneAccountHandle, String>> = emptyList()
@@ -275,6 +287,12 @@ class MainActivity : Activity() {
         pillRow.addView(pillTts)
         pillRow.addView(pillPerms)
         statusText = label(statusCard, "", 13f, UiKit.TEXT_MUTED)
+        UiKit.divider(this, statusCard)
+        label(statusCard, "সিস্টেম রেডিনেস চেক (ফোন প্রস্তুত কি?):", 13f, UiKit.BRAND).apply {
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        diagBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        statusCard.addView(diagBox)
 
         // 2x2 KPI grid
         val kpiRow1 = UiKit.buttonRow(this, tabHome)
@@ -573,6 +591,19 @@ class MainActivity : Activity() {
         btn(tRow, "+ কাস্টম", UiKit.BtnStyle.TONAL, weight = 1f) { saveCustomTemplateDialog() }
         btn(tRow, "মুছুন", UiKit.BtnStyle.DANGER_SOFT, weight = 1f) { deleteCustomTemplateDialog() }
 
+        val profileCard = card(
+            tabQueue,
+            "ক্যাম্পেইন প্রোফাইল",
+            "ভিন্ন ব্যবসার জন্য স্ক্রিপ্ট, ডিলে, রিপিট ও AI নির্দেশনা এক ট্যাপে বদলান।"
+        )
+        profileSpinner = spinner(profileCard, listOf("প্রোফাইল বাছুন"), 0) { pos ->
+            val list = CampaignProfileStore.list(this)
+            list.getOrNull(pos - 1)?.let { p -> applyCampaignProfile(p) }
+        }
+        val profRow = UiKit.buttonRow(this, profileCard)
+        btn(profRow, "+ বর্তমান সেভ", UiKit.BtnStyle.TONAL, weight = 1f) { saveCampaignProfileDialog() }
+        btn(profRow, "মুছুন", UiKit.BtnStyle.DANGER_SOFT, weight = 1f) { deleteCampaignProfileDialog() }
+
         val paceCard = card(tabQueue, "কল বিরতি, সীমা ও ফলো-আপ")
         label(paceCard, "দুই কলের মাঝে বিরতি:", 13f, UiKit.TEXT_MUTED)
         val delayOptions = listOf(5, 10, 15, 30, 60)
@@ -670,6 +701,7 @@ class MainActivity : Activity() {
             startActivityForResult(intent, REQ_EXPORT_CSV)
         }
         btn(expRow, "📤 CSV শেয়ার", UiKit.BtnStyle.OUTLINE, weight = 1f) { shareCsv() }
+        btn(listCard, "📊 একীভূত রিপোর্ট শেয়ার (কিউ + AI সারাংশ)", UiKit.BtnStyle.OUTLINE) { shareUnifiedCsv() }
         btn(listCard, "💬 উত্তর না পাওয়া নম্বরে SMS পাঠান", UiKit.BtnStyle.TONAL) { pickUnansweredForSms() }
         val resetRow = UiKit.buttonRow(this, listCard)
         btn(resetRow, "উত্তর পাওয়া re-queue", UiKit.BtnStyle.OUTLINE, weight = 1f) {
@@ -843,28 +875,44 @@ class MainActivity : Activity() {
 
         val geminiCard = card(
             tabMore,
-            "Gemini AI (ঐচ্ছিক, নিজের ফ্রি key)",
-            "key ফোনেই Keystore-এ এনক্রিপ্টেড থাকে। key না থাকলে ফোনের TTS কাজ করবে।"
+            "Gemini AI ও বাল্ক API Key পুল",
+            "একাধিক API key দিন — কোনোটিতে কোটা শেষ/429 হলে স্বয়ংক্রিয়ভাবে পরের key ও flash মডেলে চলে যাবে। সব key Keystore-এ এনক্রিপ্টেড থাকে।"
         )
-        geminiKeyField = field(geminiCard,
-            if (SecureStore.hasGeminiKey(this)) "Gemini key সেভ আছে (বদলাতে নতুনটা লিখুন)"
-            else "Gemini API key পেস্ট করুন", password = true)
+        geminiKeyField = field(
+            geminiCard,
+            "এক বা একাধিক Gemini API key দিন\n(প্রতি লাইনে/কমায় ১টি; নামসহ: শপ১:AIza...)",
+            multiline = true
+        )
+        geminiKeyField.minLines = 3
         val gKeyRow = UiKit.buttonRow(this, geminiCard)
-        btn(gKeyRow, "key সেভ", UiKit.BtnStyle.TONAL, weight = 1f) {
-            val key = geminiKeyField.text.toString().trim()
-            if (key.isEmpty()) { toast("আগে key পেস্ট করুন"); return@btn }
-            SecureStore.saveGeminiKey(this, key)
+        btn(gKeyRow, "+ পুলে যোগ করুন", UiKit.BtnStyle.PRIMARY, weight = 1f) {
+            val raw = geminiKeyField.text.toString().trim()
+            if (raw.isEmpty()) { toast("আগে এক বা একাধিক key লিখুন/পেস্ট করুন"); return@btn }
+            val (added, invalid) = GeminiKeyPoolStore.addBulk(this, raw)
             geminiKeyField.setText("")
-            toast("Gemini key সেভ হয়েছে")
-            AppLog.add(this, "Gemini key সেভ করা হয়েছে (এনক্রিপ্টেড)")
+            toast("পুলে যোগ হয়েছে: ${added}টি · ভুল/ছোট: ${invalid}টি")
+            AppLog.add(this, "Gemini বাল্ক key পুল: যোগ ${added}টি, বাদ ${invalid}টি")
+            refreshGeminiKeys()
+            refreshStatus()
         }
-        btn(gKeyRow, "key মুছুন", UiKit.BtnStyle.DANGER_SOFT, weight = 1f) {
-            SecureStore.removeGeminiKey(this)
-            toast("Gemini key মুছে ফেলা হয়েছে")
-            AppLog.add(this, "Gemini key মুছে ফেলা হয়েছে")
+        btn(gKeyRow, "কুলডাউন রিসেট", UiKit.BtnStyle.TONAL, weight = 1f) {
+            GeminiKeyPoolStore.resetCooldowns(this)
+            refreshGeminiKeys()
+            toast("সব key-এর cooldown রিসেট হয়েছে")
         }
+        btn(geminiCard, "সব Gemini key মুছুন", UiKit.BtnStyle.DANGER_SOFT) {
+            confirm("পুলে সেভ করা সব Gemini API key মুছে যাবে। নিশ্চিত?") {
+                GeminiKeyPoolStore.clear(this)
+                refreshGeminiKeys()
+                refreshStatus()
+                toast("সব Gemini key মুছে ফেলা হয়েছে")
+            }
+        }
+        geminiKeysBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        geminiCard.addView(geminiKeysBox)
+        UiKit.divider(this, geminiCard)
         btn(geminiCard, "↻ মডেলের তালিকা আনুন", UiKit.BtnStyle.OUTLINE) { fetchGeminiModels() }
-        label(geminiCard, "স্ক্রিপ্ট লেখার মডেল:", 13f, UiKit.TEXT_MUTED)
+        label(geminiCard, "স্ক্রিপ্ট / কথোপকথন মডেল:", 13f, UiKit.TEXT_MUTED)
         geminiTextModelSpinner = spinner(geminiCard, geminiTextModels, 0) { pos ->
             geminiTextModels.getOrNull(pos)?.let { Prefs.putString(this, Prefs.GEMINI_TEXT_MODEL, it) }
         }
@@ -891,8 +939,8 @@ class MainActivity : Activity() {
         )
         check(aiIncomingCard, "ইনকামিং কলে Gemini অ্যাসিস্ট্যান্ট চালু", Prefs.AI_INCOMING_ENABLED, false) { on ->
             if (on) {
-                if (!SecureStore.hasGeminiKey(this)) {
-                    toast("আগে উপরের Gemini কার্ডে API key সেভ করুন")
+                if (!GeminiKeyPoolStore.hasAnyEnabledKey(this)) {
+                    toast("আগে উপরের Gemini কার্ডে API key যোগ করুন")
                 }
                 if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                     requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_AI_RECORD_AUDIO)
@@ -901,15 +949,48 @@ class MainActivity : Activity() {
         }
         check(aiIncomingCard, "অটো-রিসিভ (অপেক্ষার পর AI নিজেই কল ধরবে)", Prefs.AI_AUTO_ANSWER, false)
         check(aiIncomingCard, "স্বয়ংক্রিয়ভাবে স্পিকার চালু রাখুন", Prefs.AI_AUTO_SPEAKER, true)
+        check(aiIncomingCard, "শুধু নির্ধারিত সময়ে অটো-রিসিভ (Schedule)", Prefs.AI_SCHEDULE_ENABLED, false)
+        val aiSchedRow = UiKit.buttonRow(this, aiIncomingCard)
+        aiSchedStartField = field(
+            aiSchedRow, "শুরু ঘণ্টা (0–23)",
+            Prefs.getInt(this, Prefs.AI_SCHEDULE_START_HOUR, 21).toString(), weight = 1f
+        ).apply { inputType = InputType.TYPE_CLASS_NUMBER }
+        aiSchedEndField = field(
+            aiSchedRow, "শেষ ঘণ্টা (0–23)",
+            Prefs.getInt(this, Prefs.AI_SCHEDULE_END_HOUR, 9).toString(), weight = 1f
+        ).apply { inputType = InputType.TYPE_CLASS_NUMBER }
+        label(aiIncomingCard, "উদাহরণ: ২১ থেকে ৯ দিলে শুধু রাত ৯টা–সকাল ৯টা AI কল ধরবে।", 12f, UiKit.TEXT_MUTED)
+
         val aiNumRow = UiKit.buttonRow(this, aiIncomingCard)
         aiDelayField = field(
             aiNumRow, "অটো-রিসিভ (সে.)",
             Prefs.getInt(this, Prefs.AI_AUTO_ANSWER_DELAY_SEC, 3).toString(), weight = 1f
         ).apply { inputType = InputType.TYPE_CLASS_NUMBER }
         aiMaxTurnsField = field(
-            aiNumRow, "সর্বোচ্চ কথা (টার্ন)",
+            aiNumRow, "সর্বোচ্চ টার্ন",
             Prefs.getInt(this, Prefs.AI_MAX_TURNS, 8).toString(), weight = 1f
         ).apply { inputType = InputType.TYPE_CLASS_NUMBER }
+        aiTimeoutField = field(
+            aiNumRow, "টাইমআউট (সে.)",
+            Prefs.getInt(this, Prefs.AI_TIMEOUT_SEC, 8).toString(), weight = 1f
+        ).apply { inputType = InputType.TYPE_CLASS_NUMBER }
+
+        val initGap = Prefs.getInt(this, Prefs.AI_ECHO_GAP_MS, 450).coerceIn(250, 1000)
+        aiEchoLabel = label(aiIncomingCard, "স্পিকার→মাইক ইকো বিরতি: ${initGap}ms", 13f, UiKit.TEXT_MUTED)
+        aiIncomingCard.addView(SeekBar(this).apply {
+            max = 750 // 250..1000
+            progress = initGap - 250
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
+                    val ms = 250 + p
+                    aiEchoLabel.text = "স্পিকার→মাইক ইকো বিরতি: ${ms}ms"
+                    if (fromUser) Prefs.putInt(this@MainActivity, Prefs.AI_ECHO_GAP_MS, ms)
+                }
+                override fun onStartTrackingTouch(s: SeekBar?) {}
+                override fun onStopTrackingTouch(s: SeekBar?) {}
+            })
+        })
+
         val aiVoiceModes = listOf("দ্রুত ফোনের বাংলা TTS (প্রস্তাবিত)", "Gemini AI ভয়েস (ফলাফল ধীর হতে পারে)")
         label(aiIncomingCard, "AI উত্তর দেওয়ার কণ্ঠ:", 13f, UiKit.TEXT_MUTED)
         spinner(
@@ -930,20 +1011,39 @@ class MainActivity : Activity() {
             Prefs.getString(this, Prefs.AI_SYSTEM_PROMPT, GeminiClient.DEFAULT_INCOMING_SYSTEM_PROMPT),
             multiline = true
         )
+        label(aiIncomingCard, "নেট না থাকলে / ধীর হলে অফলাইন বার্তা:", 13f, UiKit.TEXT_MUTED)
+        aiOfflineField = field(
+            aiIncomingCard, "অফলাইন ফলব্যাক বার্তা",
+            Prefs.getString(
+                this, Prefs.AI_OFFLINE_MESSAGE,
+                "দুঃখিত, এই মুহূর্তে ইন্টারনেট বা সার্ভার ধীর থাকায় উত্তর দিতে পারছি না। আপনার নম্বরটি রেখে দিলাম, দ্রুত কল ব্যাক করা হবে। ধন্যবাদ।"
+            ),
+            multiline = true
+        )
         val aiBtnRow = UiKit.buttonRow(this, aiIncomingCard)
         btn(aiBtnRow, "সেটিংস সেভ", UiKit.BtnStyle.PRIMARY, weight = 1f) {
             val dSec = aiDelayField.text.toString().toIntOrNull()?.coerceIn(1, 20) ?: 3
             val mTurns = aiMaxTurnsField.text.toString().toIntOrNull()?.coerceIn(2, 20) ?: 8
+            val tSec = aiTimeoutField.text.toString().toIntOrNull()?.coerceIn(4, 20) ?: 8
+            val sHr = aiSchedStartField.text.toString().toIntOrNull()?.coerceIn(0, 23) ?: 21
+            val eHr = aiSchedEndField.text.toString().toIntOrNull()?.coerceIn(0, 23) ?: 9
             Prefs.putInt(this, Prefs.AI_AUTO_ANSWER_DELAY_SEC, dSec)
             Prefs.putInt(this, Prefs.AI_MAX_TURNS, mTurns)
+            Prefs.putInt(this, Prefs.AI_TIMEOUT_SEC, tSec)
+            Prefs.putInt(this, Prefs.AI_SCHEDULE_START_HOUR, sHr)
+            Prefs.putInt(this, Prefs.AI_SCHEDULE_END_HOUR, eHr)
             Prefs.putString(this, Prefs.AI_GREETING,
                 aiGreetingField.text.toString().trim().ifBlank { GeminiClient.DEFAULT_INCOMING_GREETING })
             Prefs.putString(this, Prefs.AI_SYSTEM_PROMPT,
                 aiPromptField.text.toString().trim().ifBlank { GeminiClient.DEFAULT_INCOMING_SYSTEM_PROMPT })
+            Prefs.putString(this, Prefs.AI_OFFLINE_MESSAGE, aiOfflineField.text.toString().trim())
             aiDelayField.setText(dSec.toString())
             aiMaxTurnsField.setText(mTurns.toString())
+            aiTimeoutField.setText(tSec.toString())
+            aiSchedStartField.setText(sHr.toString())
+            aiSchedEndField.setText(eHr.toString())
             toast("ইনকামিং AI সেটিংস সেভ হয়েছে")
-            AppLog.add(this, "ইনকামিং AI সেটিংস সেভ: অটো-রিসিভ ${dSec}সে., সর্বোচ্চ ${mTurns} টার্ন")
+            AppLog.add(this, "AI সেটিংস সেভ: অটো ${dSec}সে., টার্ন $mTurns, সময় $sHr–$eHr")
         }
         btn(aiBtnRow, "মাইক অনুমতি", UiKit.BtnStyle.OUTLINE, weight = 1f) {
             if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
@@ -952,6 +1052,22 @@ class MainActivity : Activity() {
                 requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_AI_RECORD_AUDIO)
             }
         }
+        UiKit.divider(this, aiIncomingCard)
+        label(aiIncomingCard, "VIP / জরুরি বাইপাস নম্বর (AI ধরবে না, সরাসরি রিং হবে):", 13f, UiKit.TEXT_MUTED)
+        vipPasteField = field(aiIncomingCard, "VIP নম্বর (লাইন/কমা)")
+        vipPasteField.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+        val vipRow = UiKit.buttonRow(this, aiIncomingCard)
+        btn(vipRow, "VIP যোগ", UiKit.BtnStyle.TONAL, weight = 1f) {
+            val txt = vipPasteField.text.toString()
+            if (txt.isBlank()) { toast("নম্বর লিখুন"); return@btn }
+            val added = VipStore.addText(this, txt)
+            vipPasteField.setText("")
+            toast("VIP লিস্টে যোগ: ${added}টি")
+            refreshVipStatus()
+        }
+        btn(vipRow, "দেখুন / মুছুন", UiKit.BtnStyle.OUTLINE, weight = 1f) { manageVipDialog() }
+        vipStatusText = label(aiIncomingCard, "", 13f, UiKit.TEXT_MUTED)
+
         UiKit.divider(this, aiIncomingCard)
         val aiLogHead = UiKit.buttonRow(this, aiIncomingCard)
         label(aiLogHead, "সাম্প্রতিক AI কল সারাংশ:", 14f, UiKit.BRAND).apply {
@@ -1057,7 +1173,10 @@ class MainActivity : Activity() {
         refreshVoiceList()
         refreshSpeedPitchLabels()
         refreshTemplateSpinner()
+        refreshCampaignSpinner()
         refreshDncStatus()
+        refreshVipStatus()
+        refreshGeminiKeys()
         refreshSimList()
         refreshStatus()
         refreshProgress()
@@ -1155,6 +1274,51 @@ class MainActivity : Activity() {
             headerServicePill.background = UiKit.rounded(bg, dp(20).toFloat())
         }
         statusText.text = "$tts · কল অবস্থা: ${CallEngine.statusText}"
+        refreshDiagnostics()
+    }
+
+    private fun refreshDiagnostics() {
+        if (!::diagBox.isInitialized) return
+        diagBox.removeAllViews()
+        val dialerOk = CallEngine.isDefaultDialer(this)
+        val micOk = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val nm = getSystemService(NotificationManager::class.java)
+        val fsiOk = Build.VERSION.SDK_INT < 34 || nm?.canUseFullScreenIntent() == true
+        val pm = getSystemService(PowerManager::class.java)
+        val batOk = pm?.isIgnoringBatteryOptimizations(packageName) == true
+        val cm = getSystemService(ConnectivityManager::class.java)
+        val caps = cm?.getNetworkCapabilities(cm.activeNetwork)
+        val netOk = caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        val keyCount = GeminiKeyPoolStore.list(this).count { it.enabled }
+
+        fun row(ok: Boolean, text: String, fixLabel: String? = null, onFix: (() -> Unit)? = null) {
+            val r = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(2), 0, dp(2))
+            }
+            r.addView(TextView(this).apply {
+                this.text = if (ok) "✓ $text" else "⚠ $text"
+                textSize = 13f
+                setTextColor(if (ok) UiKit.PRIMARY_SOFT_TEXT else UiKit.WARN_TEXT)
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            if (!ok && fixLabel != null && onFix != null) {
+                btn(r, fixLabel, UiKit.BtnStyle.OUTLINE) { onFix() }.apply {
+                    textSize = 11f
+                    setPadding(dp(10), dp(4), dp(10), dp(4))
+                }
+            }
+            diagBox.addView(r)
+        }
+        row(dialerOk, if (dialerOk) "ডিফল্ট ডায়ালার সেট আছে" else "ডিফল্ট ডায়ালার সেট নেই", "সেট করুন") { requestDialerRole() }
+        row(micOk, if (micOk) "মাইক অনুমতি চালু আছে" else "মাইক অনুমতি নেই (AI শুনতে পারবে না)", "অনুমতি") {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_AI_RECORD_AUDIO)
+        }
+        row(fsiOk, if (fsiOk) "লক-স্ক্রিন কল UI চালু" else "ফুল-স্ক্রিন কল UI বন্ধ", "চালু করুন") { requestFullScreenIntent() }
+        row(batOk, if (batOk) "ব্যাটারি ছাড় চালু আছে" else "ব্যাটারি সীমাবদ্ধ (লক অবস্থায় বন্ধ হতে পারে)", "ছাড় দিন") { requestBatteryExemption() }
+        row(netOk, if (netOk) "ইন্টারনেট সংযোগ ঠিক আছে" else "ইন্টারনেট নেই (AI অফলাইন ফলব্যাক চলবে)")
+        row(keyCount > 0, if (keyCount > 0) "Gemini API Key সক্রিয়: ${keyCount}টি" else "Gemini API Key নেই (পুলে যোগ করুন)", "যোগ") { selectTab(4) }
     }
 
     private fun refreshProgress() {
@@ -1807,15 +1971,116 @@ class MainActivity : Activity() {
         }
     }
 
-    // ------------------------------------------------ Gemini
+    private fun shareUnifiedCsv() {
+        val outgoing = QueueStore.load(this)
+        val aiRows = AiCallLogStore.list(this).map {
+            UnifiedAiRow(
+                callerName = it.callerName,
+                callerNumber = it.callerNumber,
+                durationSec = it.durationSec,
+                turns = it.turns,
+                orderOrTopic = it.orderOrTopic,
+                callbackNeeded = it.callbackNeeded,
+                startedAtMs = it.startedAtMs,
+                summary = it.summary
+            )
+        }
+        if (outgoing.isEmpty() && aiRows.isEmpty()) {
+            toast("এক্সপোর্ট করার মতো কোনো কল রেকর্ড নেই")
+            return
+        }
+        try {
+            val dir = File(cacheDir, "exports").apply { mkdirs() }
+            val file = File(dir, "sim-voice-call-unified-report.csv")
+            file.writeText(UnifiedReportCsv.build(outgoing, aiRows), Charsets.UTF_8)
+            val uri = Uri.parse("content://com.farid.simvoicecall.share/${file.name}")
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/csv"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(Intent.createChooser(intent, "একীভূত রিপোর্ট CSV শেয়ার"))
+        } catch (e: Exception) {
+            toast("শেয়ার করা যায়নি: ${e.message}")
+        }
+    }
+
+    // ------------------------------------------------ Gemini (বাল্ক key পুল + ফলব্যাক)
+
+    private fun refreshGeminiKeys() {
+        if (!::geminiKeysBox.isInitialized) return
+        geminiKeysBox.removeAllViews()
+        val items = GeminiKeyPoolStore.list(this)
+        if (items.isEmpty()) {
+            label(geminiKeysBox, "পুলে কোনো Gemini API key নেই। উপরে এক বা একাধিক key যোগ করুন।", 13f, UiKit.TEXT_MUTED)
+            return
+        }
+        val now = System.currentTimeMillis()
+        label(geminiKeysBox, "সংরক্ষিত API key সমূহ (${items.size}টি · সক্রিয় ${items.count { it.enabled }}টি):", 13f, UiKit.BRAND)
+        items.forEach { item ->
+            val cooling = item.cooldownUntilMs > now
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = UiKit.rounded(
+                    if (cooling) UiKit.WARN_BG else UiKit.SURFACE_SUBTLE,
+                    dp(10).toFloat(), UiKit.BORDER, dp(1)
+                )
+                setPadding(dp(8), dp(6), dp(8), dp(6))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { setMargins(0, dp(3), 0, dp(3)) }
+            }
+            val cb = CheckBox(this).apply {
+                isChecked = item.enabled
+                setOnCheckedChangeListener { _, checked ->
+                    GeminiKeyPoolStore.toggle(this@MainActivity, item.id, checked)
+                    refreshStatus()
+                }
+            }
+            val infoCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            infoCol.addView(TextView(this).apply {
+                text = "${item.label}  (${ApiKeyPoolLogic.maskKey(item.key)})"
+                textSize = 13f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(UiKit.TEXT_PRIMARY)
+            })
+            val sub = when {
+                !item.enabled -> "বন্ধ আছে"
+                cooling -> "কুলডাউন (${((item.cooldownUntilMs - now) / 1000).coerceAtLeast(1)}সে.)"
+                item.lastError.isNotEmpty() -> item.lastError
+                else -> "প্রস্তুত ✓"
+            }
+            infoCol.addView(TextView(this).apply {
+                text = sub
+                textSize = 11f
+                setTextColor(if (cooling) UiKit.WARN_TEXT else UiKit.TEXT_MUTED)
+            })
+            row.addView(cb)
+            row.addView(infoCol)
+            btn(row, "✕", UiKit.BtnStyle.DANGER_SOFT) {
+                GeminiKeyPoolStore.remove(this, item.id)
+                refreshGeminiKeys()
+                refreshStatus()
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(dp(44), dp(40))
+                setPadding(0, 0, 0, 0)
+            }
+            geminiKeysBox.addView(row)
+        }
+    }
 
     private fun geminiKeyOrWarn(): String? {
-        val key = SecureStore.geminiKey(this)
-        if (key.isEmpty()) {
-            toast("Gemini key দেওয়া হয়নি — ফোনের TTS ব্যবহার করুন, অথবা উপরে key সেভ করুন")
+        val candidate = GeminiKeyPoolStore.nextCandidates(this).firstOrNull()?.key
+            ?: SecureStore.geminiKey(this)
+        if (candidate.isEmpty()) {
+            toast("Gemini key দেওয়া হয়নি — ফোনের TTS ব্যবহার করুন, অথবা উপরে key যোগ করুন")
             return null
         }
-        return key
+        return candidate
     }
 
     private fun fetchGeminiModels() {
@@ -1843,8 +2108,7 @@ class MainActivity : Activity() {
                             android.R.layout.simple_spinner_dropdown_item,
                             ttsModels.map { GeminiClient.modelLabel(it) })
                     }
-                    AppLog.add(this, "Gemini মডেল তালিকা: ${models.size}টি " +
-                        "(TTS ${ttsModels.size}টি)")
+                    AppLog.add(this, "Gemini মডেল তালিকা: ${models.size}টি (TTS ${ttsModels.size}টি)")
                     toast("মডেলের তালিকা এসেছে")
                 }
             } catch (e: Exception) {
@@ -1869,25 +2133,30 @@ class MainActivity : Activity() {
     }
 
     private fun geminiScriptConfirmed(improve: Boolean) {
-        val key = geminiKeyOrWarn() ?: return
+        if (!GeminiKeyPoolStore.hasAnyEnabledKey(this)) {
+            toast("আগে বাল্ক key পুলে অন্তত ১টি Gemini API key যোগ করুন")
+            return
+        }
         val topic = geminiTopicField.text.toString().trim()
         val current = if (improve) studioText.text.toString().trim() else ""
         if (!improve && topic.isEmpty()) { toast("স্ক্রিপ্টের বিষয় লিখুন"); return }
         if (improve && current.isEmpty()) { toast("স্টুডিওতে আগে লেখা লিখুন"); return }
         val model = Prefs.getString(this, Prefs.GEMINI_TEXT_MODEL,
             GeminiClient.FALLBACK_TEXT_MODELS[0])
-        toast("Gemini স্ক্রিপ্ট লিখছে…")
+        toast("Gemini স্ক্রিপ্ট লিখছে (অটো ফলব্যাক সহ)…")
         Thread {
             try {
-                val text = GeminiClient.generateText(
-                    key, model, GeminiClient.scriptPrompt(topic, current))
+                val res = GeminiClient.generateTextWithFailover(
+                    this, model, GeminiClient.scriptPrompt(topic, current))
                 handler.post {
-                    studioText.setText(text)
-                    toast("স্ক্রিপ্ট তৈরি — স্টুডিওতে বসানো হয়েছে, শুনে দেখুন")
-                    AppLog.add(this, "Gemini স্ক্রিপ্ট তৈরি ($model)")
+                    studioText.setText(res.value)
+                    refreshGeminiKeys()
+                    toast("স্ক্রিপ্ট তৈরি (${res.keyLabel} · ${res.modelUsed})")
+                    AppLog.add(this, "Gemini স্ক্রিপ্ট তৈরি [${res.keyLabel}/${res.modelUsed}]")
                 }
             } catch (e: Exception) {
                 handler.post {
+                    refreshGeminiKeys()
                     toast("${e.message}")
                     AppLog.add(this, "Gemini স্ক্রিপ্ট হয়নি: ${e.message}")
                 }
@@ -1908,8 +2177,8 @@ class MainActivity : Activity() {
     }
 
     private fun geminiTtsConfirmed() {
-        val key = geminiKeyOrWarn() ?: run {
-            toast("ফোনের TTS দিয়ে বানাতে 'AI ভয়েস বানিয়ে সেভ করুন' চাপুন")
+        if (!GeminiKeyPoolStore.hasAnyEnabledKey(this)) {
+            toast("Gemini key নেই — ফোনের TTS দিয়ে বানাতে পারেন")
             return
         }
         val text = studioText.text.toString().trim()
@@ -1919,10 +2188,10 @@ class MainActivity : Activity() {
         val voice = Prefs.getString(this, Prefs.GEMINI_VOICE, "Kore")
         val id = "gem_${System.currentTimeMillis()}"
         val file = File(Recordings.dir(this), "$id.wav")
-        toast("Gemini TTS ভয়েস বানাচ্ছে…")
+        toast("Gemini TTS ভয়েস বানাচ্ছে (পুল ফলব্যাক সহ)…")
         Thread {
             try {
-                GeminiClient.synthesizeTts(key, model, text, voice, file)
+                val usedKey = GeminiClient.synthesizeTtsWithFailover(this, model, text, voice, file)
                 handler.post {
                     if (!file.exists() || file.length() == 0L) {
                         toast("Gemini TTS অডিও দেয়নি — ফোনের TTS ব্যবহার করুন")
@@ -1937,13 +2206,15 @@ class MainActivity : Activity() {
                     Recordings.add(this, rec)
                     Prefs.putString(this, Prefs.RECORDING_ID, rec.id)
                     Prefs.putString(this, Prefs.VOICE_SOURCE, "AI")
-                    AppLog.add(this, "Gemini TTS ভয়েস সেভ হয়েছে ($model, $voice)")
+                    refreshGeminiKeys()
+                    AppLog.add(this, "Gemini TTS সেভ হয়েছে [$usedKey · $model, $voice]")
                     toast("Gemini ভয়েস সেভ হয়েছে — কলে ব্যবহারের জন্য বাছা হয়েছে")
                     refreshRecordings()
                 }
             } catch (e: Exception) {
                 handler.post {
                     file.delete()
+                    refreshGeminiKeys()
                     toast("${e.message} — ফোনের TTS দিয়ে বানাতে পারেন")
                     AppLog.add(this, "Gemini TTS হয়নি: ${e.message}")
                 }
@@ -2134,6 +2405,91 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun refreshCampaignSpinner() {
+        if (!::profileSpinner.isInitialized) return
+        val items = listOf("প্রোফাইল বাছুন") + CampaignProfileStore.list(this).map { it.name }
+        profileSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, items)
+    }
+
+    private fun applyCampaignProfile(p: CampaignProfile) {
+        templateField.setText(p.template)
+        Prefs.putString(this, Prefs.TEMPLATE, p.template)
+        Prefs.putString(this, Prefs.VOICE_SOURCE, p.voiceSource)
+        Prefs.putInt(this, Prefs.REPEAT, p.repeat)
+        Prefs.putInt(this, Prefs.DELAY_SEC, p.delaySec)
+        Prefs.putString(this, Prefs.AI_GREETING, p.aiGreeting)
+        Prefs.putString(this, Prefs.AI_SYSTEM_PROMPT, p.aiSystemPrompt)
+        if (::aiGreetingField.isInitialized) aiGreetingField.setText(p.aiGreeting)
+        if (::aiPromptField.isInitialized) aiPromptField.setText(p.aiSystemPrompt)
+        toast("প্রোফাইল চালু হয়েছে: ${p.name}")
+    }
+
+    private fun saveCampaignProfileDialog() {
+        val input = EditText(this).apply { hint = "প্রোফাইলের নাম (যেমন: ঈদের সেল)" }
+        AlertDialog.Builder(this)
+            .setTitle("নতুন ক্যাম্পেইন প্রোফাইল সেভ")
+            .setView(input)
+            .setPositiveButton("সেভ") { _, _ ->
+                val name = input.text.toString().trim()
+                if (name.isEmpty()) { toast("প্রোফাইলের নাম লিখুন"); return@setPositiveButton }
+                val prof = CampaignProfile(
+                    id = "camp_${System.currentTimeMillis()}",
+                    name = name,
+                    template = templateField.text.toString().ifBlank { Scripts.DEFAULT_TEMPLATE },
+                    voiceSource = Prefs.getString(this, Prefs.VOICE_SOURCE, "TTS"),
+                    repeat = Prefs.getInt(this, Prefs.REPEAT, 1),
+                    delaySec = Prefs.getInt(this, Prefs.DELAY_SEC, 10),
+                    aiGreeting = Prefs.getString(this, Prefs.AI_GREETING, GeminiClient.DEFAULT_INCOMING_GREETING),
+                    aiSystemPrompt = Prefs.getString(this, Prefs.AI_SYSTEM_PROMPT, GeminiClient.DEFAULT_INCOMING_SYSTEM_PROMPT)
+                )
+                CampaignProfileStore.saveProfile(this, prof)
+                refreshCampaignSpinner()
+                toast("প্রোফাইল সেভ হয়েছে: $name")
+            }
+            .setNegativeButton("বাতিল", null)
+            .show()
+    }
+
+    private fun deleteCampaignProfileDialog() {
+        val list = CampaignProfileStore.list(this)
+        if (list.isEmpty()) { toast("কোনো সেভ করা প্রোফাইল নেই"); return }
+        AlertDialog.Builder(this)
+            .setTitle("প্রোফাইল মুছুন")
+            .setItems(list.map { it.name }.toTypedArray()) { _, which ->
+                val item = list[which]
+                CampaignProfileStore.delete(this, item.id)
+                refreshCampaignSpinner()
+                toast("মুছে ফেলা হয়েছে: ${item.name}")
+            }
+            .setNegativeButton("বাতিল", null)
+            .show()
+    }
+
+    private fun refreshVipStatus() {
+        if (!::vipStatusText.isInitialized) return
+        val count = VipStore.load(this).size
+        vipStatusText.text = "VIP বাইপাস তালিকায়: ${count}টি নম্বর"
+    }
+
+    private fun manageVipDialog() {
+        val items = VipStore.load(this).toList().sorted()
+        if (items.isEmpty()) { toast("VIP তালিকা খালি"); return }
+        AlertDialog.Builder(this)
+            .setTitle("VIP নম্বর (ট্যাপ করলে মুছবে)")
+            .setItems(items.toTypedArray()) { _, which ->
+                VipStore.remove(this, items[which])
+                refreshVipStatus()
+                toast("মুছে ফেলা হয়েছে: ${items[which]}")
+            }
+            .setNeutralButton("সব মুছুন") { _, _ ->
+                VipStore.clear(this)
+                refreshVipStatus()
+                toast("VIP তালিকা পরিষ্কার হয়েছে")
+            }
+            .setNegativeButton("বন্ধ", null)
+            .show()
+    }
+
     private fun refreshAiCallLogs() {
         if (!::aiLogsBox.isInitialized) return
         aiLogsBox.removeAllViews()
@@ -2158,32 +2514,51 @@ class MainActivity : Activity() {
                         "$who: ${m.text}"
                     }.ifBlank { rec.summary }
                     AlertDialog.Builder(this@MainActivity)
-                        .setTitle("${rec.callerNumber} (${rec.turns}টি কথা)")
+                        .setTitle("${rec.callerName.ifBlank { rec.callerNumber }} (${rec.turns}টি কথা)")
                         .setMessage(full)
                         .setPositiveButton("ঠিক আছে", null)
                         .show()
                 }
             }
             val whenStr = if (rec.startedAtMs > 0L) fmt.format(Date(rec.startedAtMs)) else ""
+            val titleTxt = if (rec.callerName.isNotBlank()) {
+                "${rec.callerName} · ${rec.callerNumber}"
+            } else rec.callerNumber
             item.addView(TextView(this).apply {
-                text = "${rec.callerNumber}  ·  ${rec.turns}টি কথা  ·  ${rec.durationSec}সে."
+                text = "$titleTxt  ·  ${rec.durationSec}সে."
                 textSize = 14f
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(UiKit.BRAND)
             })
-            if (whenStr.isNotEmpty()) {
+            val metaParts = ArrayList<String>()
+            if (whenStr.isNotEmpty()) metaParts.add(whenStr)
+            if (rec.callbackNeeded) metaParts.add("🔔 কলব্যাক দরকার")
+            if (rec.apiKeyLabel.isNotBlank()) metaParts.add(rec.apiKeyLabel)
+            if (metaParts.isNotEmpty()) {
                 item.addView(TextView(this).apply {
-                    text = whenStr
+                    text = metaParts.joinToString(" · ")
                     textSize = 12f
-                    setTextColor(UiKit.TEXT_MUTED)
+                    setTextColor(if (rec.callbackNeeded) UiKit.WARN_TEXT else UiKit.TEXT_MUTED)
+                })
+            }
+            if (rec.orderOrTopic.isNotBlank()) {
+                item.addView(TextView(this).apply {
+                    text = "বিষয়/অর্ডার: ${rec.orderOrTopic}"
+                    textSize = 12f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(UiKit.INFO_TEXT)
+                    setPadding(0, dp(3), 0, 0)
                 })
             }
             item.addView(TextView(this).apply {
                 text = rec.summary
                 textSize = 13f
                 setTextColor(UiKit.TEXT_SECONDARY)
-                setPadding(0, dp(4), 0, 0)
+                setPadding(0, dp(4), 0, 4)
             })
+            btn(item, "💬 SMS ফলো-আপ পাঠান", UiKit.BtnStyle.TONAL) {
+                openSmsApp(rec.callerNumber, rec.callerName)
+            }
             aiLogsBox.addView(item)
         }
     }

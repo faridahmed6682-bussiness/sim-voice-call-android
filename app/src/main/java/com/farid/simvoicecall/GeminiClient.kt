@@ -1,5 +1,6 @@
 package com.farid.simvoicecall
 
+import android.content.Context
 import android.util.Base64
 import java.io.File
 import java.io.OutputStreamWriter
@@ -209,6 +210,149 @@ object GeminiClient {
         val prompt = "নিচের ইনকামিং ফোন কলের ($callerNumber) বাংলা সারাংশ ২–৩টি ছোট বাক্যে লিখো " +
             "(কলার কী চেয়েছিলেন, কোনো নাম/ঠিকানা/অর্ডার থাকলে উল্লেখ করো, এবং করণীয় যদি থাকে):\n\n$transcript"
         return generateText(apiKey, model, prompt)
+    }
+
+    data class FailoverResult<T>(
+        val value: T,
+        val keyLabel: String,
+        val modelUsed: String
+    )
+
+    private fun flashModelChain(preferredModel: String): List<String> {
+        val list = ArrayList<String>()
+        if (preferredModel.isNotBlank()) list.add(preferredModel)
+        // শুধু flash মডেলগুলোতে অটো-ফলব্যাক (pro মডেলে কখনো নীরবে যাবে না)
+        for (m in FALLBACK_TEXT_MODELS) {
+            if (m !in list && !isProModel(m)) list.add(m)
+        }
+        return list
+    }
+
+    /** বাল্ক API key পুল + ফ্ল্যাশ মডেল চেইনের মধ্যে স্বয়ংক্রিয় ফলব্যাকসহ চ্যাট উত্তর। */
+    fun generateChatReplyWithFailover(
+        ctx: Context,
+        preferredModel: String,
+        systemInstruction: String,
+        history: List<ChatMessage>,
+        onSwitch: (String) -> Unit = {}
+    ): FailoverResult<String> {
+        val keys = GeminiKeyPoolStore.nextCandidates(ctx)
+        if (keys.isEmpty()) throw GeminiError(401, "কোনো সক্রিয় Gemini API key নেই")
+        val models = flashModelChain(preferredModel)
+        var lastError: Exception? = null
+        for (item in keys) {
+            for (model in models) {
+                try {
+                    val reply = generateChatReply(item.key, model, systemInstruction, history)
+                    GeminiKeyPoolStore.markSuccess(ctx, item.id)
+                    return FailoverResult(reply, item.label, model)
+                } catch (e: GeminiError) {
+                    lastError = e
+                    if (e.code == 404) {
+                        onSwitch("মডেল $model পাওয়া যায়নি — পরের মডেলে চেষ্টা")
+                        continue
+                    }
+                    if (ApiKeyPoolLogic.shouldFailover(e.code)) {
+                        GeminiKeyPoolStore.markError(ctx, item.id, e.code, e.message ?: "HTTP ${e.code}")
+                        onSwitch("${item.label} সমস্যা (HTTP ${e.code}) — পরের key/মডেলে যাচ্ছি")
+                        if (e.code == 401 || e.code == 403 || e.code == 429) break
+                    } else {
+                        throw e
+                    }
+                } catch (e: Exception) {
+                    lastError = e
+                    throw e
+                }
+            }
+        }
+        throw lastError ?: GeminiError(0, "সব Gemini API key/মডেল ব্যর্থ হয়েছে")
+    }
+
+    /** বাল্ক API key পুল + ফ্ল্যাশ মডেল ফলব্যাকসহ সাধারণ টেক্সট জেনারেশন। */
+    fun generateTextWithFailover(
+        ctx: Context,
+        preferredModel: String,
+        prompt: String
+    ): FailoverResult<String> {
+        val keys = GeminiKeyPoolStore.nextCandidates(ctx)
+        if (keys.isEmpty()) throw GeminiError(401, "কোনো সক্রিয় Gemini API key নেই")
+        val models = flashModelChain(preferredModel)
+        var lastError: Exception? = null
+        for (item in keys) {
+            for (model in models) {
+                try {
+                    val out = generateText(item.key, model, prompt)
+                    GeminiKeyPoolStore.markSuccess(ctx, item.id)
+                    return FailoverResult(out, item.label, model)
+                } catch (e: GeminiError) {
+                    lastError = e
+                    if (e.code == 404) continue
+                    if (ApiKeyPoolLogic.shouldFailover(e.code)) {
+                        GeminiKeyPoolStore.markError(ctx, item.id, e.code, e.message ?: "HTTP ${e.code}")
+                        if (e.code == 401 || e.code == 403 || e.code == 429) break
+                    } else throw e
+                } catch (e: Exception) {
+                    lastError = e
+                    throw e
+                }
+            }
+        }
+        throw lastError ?: GeminiError(0, "সব Gemini API key/মডেল ব্যর্থ হয়েছে")
+    }
+
+    /** বাল্ক API key পুল ফলব্যাকসহ Gemini TTS। */
+    fun synthesizeTtsWithFailover(
+        ctx: Context,
+        model: String,
+        text: String,
+        voiceName: String,
+        outFile: File
+    ): String {
+        val keys = GeminiKeyPoolStore.nextCandidates(ctx)
+        if (keys.isEmpty()) throw GeminiError(401, "কোনো সক্রিয় Gemini API key নেই")
+        var lastError: Exception? = null
+        for (item in keys) {
+            try {
+                synthesizeTts(item.key, model, text, voiceName, outFile)
+                GeminiKeyPoolStore.markSuccess(ctx, item.id)
+                return item.label
+            } catch (e: GeminiError) {
+                lastError = e
+                if (ApiKeyPoolLogic.shouldFailover(e.code)) {
+                    GeminiKeyPoolStore.markError(ctx, item.id, e.code, e.message ?: "HTTP ${e.code}")
+                    continue
+                }
+                throw e
+            }
+        }
+        throw lastError ?: GeminiError(0, "সব Gemini API key-এ TTS ব্যর্থ হয়েছে")
+    }
+
+    /** কল শেষে স্ট্রাকচার্ড বাংলা সারাংশ (নাম, বিষয়/অর্ডার, কলব্যাক দরকার কিনা)। */
+    fun summarizeCallStructured(
+        ctx: Context,
+        preferredModel: String,
+        callerNumber: String,
+        history: List<ChatMessage>
+    ): StructuredCallSummary {
+        val transcript = history.joinToString("\n") { msg ->
+            val speaker = if (msg.role == "model") "AI" else "কলার"
+            "$speaker: ${msg.text}"
+        }
+        val prompt = """
+            নিচের ইনকামিং ফোন কলের ($callerNumber) কথোপকথন থেকে শুধু বৈধ JSON উত্তর দাও (markdown ছাড়া):
+            {"callerName":"","orderOrTopic":"","callbackNeeded":true,"summary":""}
+            নিয়ম:
+            - callerName: কলার নাম বললে বাংলায় লিখো, নইলে ""
+            - orderOrTopic: অর্ডার, পণ্য, ঠিকানা বা মূল প্রশ্ন সংক্ষেপে
+            - callbackNeeded: মানুষের কলব্যাক লাগলে true, নইলে false
+            - summary: ২ বাক্যে পরিষ্কার বাংলা সারাংশ
+
+            কথোপকথন:
+            $transcript
+        """.trimIndent()
+        val res = generateTextWithFailover(ctx, preferredModel, prompt)
+        return StructuredCallSummary.parseFromText(res.value)
     }
 
     /**

@@ -1,6 +1,5 @@
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
 }
 val ciVersionCode = System.getenv("ANDROID_VERSION_CODE")?.trim()?.toIntOrNull() ?: 1
 val ciVersionName = System.getenv("ANDROID_VERSION_NAME")?.trim()?.takeIf { it.isNotEmpty() } ?: "1.0.0"
@@ -15,11 +14,11 @@ android {
     namespace = "com.farid.simvoicecall"
     // Galaxy A07 = Android 15 / One UI 7, তাই compile+target 35।
     // লোকাল sandbox-এ শুধু android-34 platform আছে (নেট নেই), CI sdkmanager দিয়ে 35 নামায়।
-    compileSdk = 35
+    compileSdk = 36
     defaultConfig {
         applicationId = "com.farid.simvoicecall"
         minSdk = 26
-        targetSdk = 35
+        targetSdk = 36
         versionCode = ciVersionCode
         versionName = ciVersionName
     }
@@ -57,8 +56,12 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions { jvmTarget = "17" }
     packaging { resources { excludes += "/META-INF/{AL2.0,LGPL2.1}" } }
+}
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    }
 }
 dependencies {
     // কোনো AndroidX লাইব্রেরি নয় — শুধু framework API, APK ছোট রাখতে।

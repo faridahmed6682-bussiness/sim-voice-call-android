@@ -24,6 +24,12 @@ android {
         versionName = ciVersionName
     }
     signingConfigs {
+        create("debugConfig") {
+            storeFile = file("${rootDir}/debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
         create("release") {
             if (ksPath != null) {
                 storeFile = file(ksPath)
@@ -35,13 +41,16 @@ android {
         }
     }
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("debugConfig")
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             // CI-তে pinned key; লোকাল বিল্ডে (keystore ছাড়া) শুধু debug fallback
             signingConfig = if (ksPath != null) signingConfigs.getByName("release")
-                            else signingConfigs.getByName("debug")
+                            else signingConfigs.getByName("debugConfig")
         }
     }
     compileOptions {

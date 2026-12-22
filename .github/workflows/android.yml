@@ -132,6 +132,7 @@ jobs:
           signer-sha256: $ANDROID_KEYSTORE_CERT_SHA256"
             if gh release view "v1.0.${{ github.run_number }}" > /dev/null 2>&1; then
               gh release upload "v1.0.${{ github.run_number }}" sim-voice-call-release.apk --clobber
+              gh release edit "v1.0.${{ github.run_number }}" --notes "$notes"
             else
               gh release create "v1.0.${{ github.run_number }}" sim-voice-call-release.apk \
                 --title "SIM Voice Call v1.0.${{ github.run_number }}" \

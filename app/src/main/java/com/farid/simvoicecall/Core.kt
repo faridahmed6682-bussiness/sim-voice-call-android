@@ -515,7 +515,16 @@ data class UpdateInfo(
     val sha256: String
 )
 
+sealed class UpdateCheckResult {
+    data class Available(val info: UpdateInfo) : UpdateCheckResult()
+    data class UpToDate(val currentVersion: String, val remoteVersion: String) : UpdateCheckResult()
+    data class Error(val reasonBn: String, val canOpenReleasePage: Boolean = true) : UpdateCheckResult()
+}
+
 object UpdaterLogic {
+    const val REPO_PREFIX = "https://github.com/faridahmed6682-bussiness/sim-voice-call-android/"
+    const val RELEASES_PAGE_URL = "${REPO_PREFIX}releases/latest"
+
     /** "v1.0.12" -> 12 (versionCode = run_number), বোঝা না গেলে -1 */
     fun versionCodeOf(tag: String): Int {
         val clean = tag.trim().removePrefix("v").removePrefix("V")
@@ -528,40 +537,111 @@ object UpdaterLogic {
     fun isNewer(remoteCode: Int, currentCode: Int): Boolean =
         remoteCode > 0 && remoteCode > currentCode
 
-    /** GitHub Releases latest JSON থেকে আপডেট তথ্য; APK asset না থাকলে null। */
-    fun parseLatestRelease(json: String): UpdateInfo? {
-        val root = MiniJson.parse(json) as? Map<*, *> ?: return null
-        if (root["draft"] == true || root["prerelease"] == true) return null
-        val tag = root["tag_name"]?.toString() ?: return null
+    /**
+     * নোটস বা GitHub asset digest ("sha256:...") থেকে আসল APK sha256 বের করে।
+     * signer-sha256 লাইনকে ইচ্ছাকৃতভাবে এড়িয়ে যায়।
+     */
+    fun extractSha256(notes: String, assetDigest: String = ""): String {
+        val digestMatch = Regex("(?i)sha-?256[: ]+([0-9a-f]{64})").find(assetDigest.trim())
+        if (digestMatch != null) return digestMatch.groupValues[1].lowercase()
+        val notesMatch = Regex("(?i)(?<![a-z0-9-])sha-?256[\\s`*:=-]+([0-9a-f]{64})").find(notes)
+        return notesMatch?.groupValues?.get(1)?.lowercase() ?: ""
+    }
+
+    /** GitHub Releases latest JSON থেকে আপডেট তথ্য; ব্যর্থ হলে স্পষ্ট বাংলা কারণসহ Error দেয়। */
+    fun parseLatestReleaseResult(json: String, currentCode: Int, currentName: String = ""): UpdateCheckResult {
+        val root = try {
+            MiniJson.parse(json) as? Map<*, *>
+        } catch (e: Exception) {
+            return UpdateCheckResult.Error("GitHub রেসপন্স পড়া যায়নি (JSON সমস্যা)")
+        } ?: return UpdateCheckResult.Error("GitHub থেকে খালি আপডেট তথ্য এসেছে")
+
+        if (root["draft"] == true) {
+            return UpdateCheckResult.Error("সর্বশেষ রিলিজটি এখনো খসড়া (draft) অবস্থায় আছে")
+        }
+        if (root["prerelease"] == true) {
+            return UpdateCheckResult.Error("সর্বশেষ রিলিজটি prerelease হিসেবে চিহ্নিত আছে")
+        }
+        val tag = root["tag_name"]?.toString()?.trim().orEmpty()
+        if (tag.isEmpty()) {
+            return UpdateCheckResult.Error("GitHub রিলিজে সংস্করণ ট্যাগ (tag_name) পাওয়া যায়নি")
+        }
         val code = versionCodeOf(tag)
-        if (code <= 0) return null
-        val assets = root["assets"] as? List<*> ?: return null
+        if (code <= 0) {
+            return UpdateCheckResult.Error("রিলিজ ট্যাগ ($tag) চেনা যায়নি — v1.0.<নম্বর> ফরম্যাটে হতে হবে")
+        }
+        val assets = root["assets"] as? List<*>
+            ?: return UpdateCheckResult.Error("রিলিজ $tag-এ কোনো APK ফাইল তালিকা নেই")
+
         var apkUrl = ""
         var apkSize = 0L
+        var assetDigest = ""
+        var fallbackUrl = ""
+        var fallbackSize = 0L
+        var fallbackDigest = ""
+
         for (a in assets) {
             val m = a as? Map<*, *> ?: continue
-            val name = m["name"]?.toString() ?: continue
+            val name = m["name"]?.toString()?.trim().orEmpty()
+            val url = m["browser_download_url"]?.toString()?.trim().orEmpty()
+            val size = (m["size"] as? Number)?.toLong() ?: 0L
+            val digest = m["digest"]?.toString()?.trim().orEmpty()
             if (name == "sim-voice-call-release.apk") {
-                apkUrl = m["browser_download_url"]?.toString() ?: ""
-                apkSize = (m["size"] as? Number)?.toLong() ?: 0L
+                apkUrl = url
+                apkSize = size
+                assetDigest = digest
+            } else if (name.lowercase().endsWith(".apk") && fallbackUrl.isEmpty()) {
+                fallbackUrl = url
+                fallbackSize = size
+                fallbackDigest = digest
             }
         }
-        if (!apkUrl.startsWith("https://github.com/faridahmed6682-bussiness/sim-voice-call-android/")) {
-            return null
+        if (apkUrl.isEmpty()) {
+            apkUrl = fallbackUrl
+            apkSize = fallbackSize
+            assetDigest = fallbackDigest
+        }
+        if (apkUrl.isEmpty()) {
+            return UpdateCheckResult.Error("রিলিজ $tag-এ এখনো APK ফাইল আপলোড হয়নি")
+        }
+        if (!apkUrl.startsWith(REPO_PREFIX)) {
+            return UpdateCheckResult.Error("রিলিজ APK-এর লিংক বিশ্বস্ত GitHub রিপো থেকে আসেনি")
         }
         val notes = root["body"]?.toString() ?: ""
-        val sha = Regex("(?i)sha-?256[: ]+([0-9a-f]{64})").find(notes)?.groupValues?.get(1)
-            ?.lowercase() ?: ""
-        if (sha.isEmpty() || apkSize <= 0) return null // যাচাই ছাড়া আপডেট নয়
-        return UpdateInfo(
-            versionName = tag.removePrefix("v"),
-            versionCode = code,
-            notes = notes,
-            apkUrl = apkUrl,
-            apkSize = apkSize,
-            sha256 = sha
+        val sha = extractSha256(notes, assetDigest)
+        if (apkSize <= 0) {
+            return UpdateCheckResult.Error("রিলিজ $tag-এর APK সাইজ তথ্য সঠিক নয়")
+        }
+        val remoteName = tag.removePrefix("v").removePrefix("V")
+        if (!isNewer(code, currentCode)) {
+            return UpdateCheckResult.UpToDate(
+                currentVersion = currentName.ifBlank { "1.0.$currentCode" },
+                remoteVersion = remoteName
+            )
+        }
+        if (sha.isEmpty()) {
+            return UpdateCheckResult.Error(
+                "নতুন রিলিজ v$remoteName পাওয়া গেছে, কিন্তু SHA-256 চেকসাম নেই — নিচের বাটন থেকে GitHub পেজে দেখুন"
+            )
+        }
+        return UpdateCheckResult.Available(
+            UpdateInfo(
+                versionName = remoteName,
+                versionCode = code,
+                notes = notes,
+                apkUrl = apkUrl,
+                apkSize = apkSize,
+                sha256 = sha
+            )
         )
     }
+
+    /** GitHub Releases latest JSON থেকে আপডেট তথ্য; APK asset/sha না থাকলে null। */
+    fun parseLatestRelease(json: String): UpdateInfo? =
+        when (val res = parseLatestReleaseResult(json, currentCode = 0)) {
+            is UpdateCheckResult.Available -> res.info
+            else -> null
+        }
 }
 
 // ---------------------------------------------------------------- লাইভ বাংলা TTS স্বাভাবিকীকরণ

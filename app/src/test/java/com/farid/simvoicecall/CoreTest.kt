@@ -142,8 +142,28 @@ class CoreTest {
         // অন্য repo-র APK হলে বাতিল
         val bad = json.replace("faridahmed6682-bussiness/sim-voice-call-android", "evil/other")
         assertTrue(UpdaterLogic.parseLatestRelease(bad) == null)
-        // draft হলে বাতিল
-        assertTrue(UpdaterLogic.parseLatestRelease(json.replace("\"draft\":false", "\"draft\":true")) == null)
+        assertTrue(UpdaterLogic.parseLatestReleaseResult(bad, 1) is UpdateCheckResult.Error)
+        // draft হলে বাতিল ও স্পষ্ট Error
+        val draft = json.replace("\"draft\":false", "\"draft\":true")
+        assertTrue(UpdaterLogic.parseLatestRelease(draft) == null)
+        assertTrue(UpdaterLogic.parseLatestReleaseResult(draft, 1) is UpdateCheckResult.Error)
+        // signer-sha256 আগে থাকলেও আসল APK sha256 নেবে
+        val certSha = "b".repeat(64)
+        assertEquals(sha, UpdaterLogic.extractSha256("signer-sha256: $certSha\n**sha256:** `$sha`"))
+        // GitHub asset digest থাকলে notes ছাড়াও কাজ করবে
+        assertEquals(sha, UpdaterLogic.extractSha256("release notes", "sha256:$sha"))
+        // একই/পুরনো ভার্সন হলে UpToDate
+        assertTrue(UpdaterLogic.parseLatestReleaseResult(json, 13) is UpdateCheckResult.UpToDate)
+        // আলাদা নামের .apk asset ও digest হলেও Available
+        val altApkJson = """{"tag_name":"v1.0.14","draft":false,"prerelease":false,"body":"no sha","assets":[""" +
+            """{"name":"app-release.apk","size":23456,"digest":"sha256:$sha",""" +
+            """"browser_download_url":"https://github.com/faridahmed6682-bussiness/sim-voice-call-android/releases/download/v1.0.14/app-release.apk"}]}"""
+        val altRes = UpdaterLogic.parseLatestReleaseResult(altApkJson, 10)
+        assertTrue(altRes is UpdateCheckResult.Available)
+        assertEquals(14, (altRes as UpdateCheckResult.Available).info.versionCode)
+        // sha256 একেবারেই না থাকলে Error দেখাবে (চুপচাপ null নয়)
+        val noSha = json.replace("sha256: $sha", "no hash")
+        assertTrue(UpdaterLogic.parseLatestReleaseResult(noSha, 1) is UpdateCheckResult.Error)
     }
 
     @Test fun markingBusyRejectedDurationCsv() {

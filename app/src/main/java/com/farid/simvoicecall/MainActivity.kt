@@ -73,9 +73,16 @@ class MainActivity : Activity() {
     private lateinit var manualPhone: EditText
     private lateinit var dialpadField: EditText
     private lateinit var updateText: TextView
+    private lateinit var homeUpdateBanner: LinearLayout
+    private lateinit var homeUpdateTitle: TextView
+    private lateinit var homeUpdateBody: TextView
+    private lateinit var homeUpdatePrimaryBtn: Button
     private var pendingUpdate: UpdateInfo? = null
+    private var shownDialogVersionCode = -1
+    private var lastUpdateCheckMs = 0L
+    private var lastUpdateCheckFailed = false
+    private var updateChecking = false
     private var queueFilter: EntryStatus? = null
-    private var updateCheckedThisOpen = false
     private lateinit var manualMessage: EditText
     private lateinit var templateField: EditText
     private lateinit var pasteField: EditText
@@ -307,6 +314,39 @@ class MainActivity : Activity() {
         tabScrolls.forEach { frame.addView(it) }
 
         // ============================================================ TAB 1: হোম
+        homeUpdateBanner = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            background = UiKit.rounded(UiKit.INFO_BG, dp(16).toFloat(), UiKit.INFO_TEXT, dp(1))
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 0, 0, dp(12)) }
+        }
+        homeUpdateTitle = TextView(this).apply {
+            textSize = 15f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(UiKit.INFO_TEXT)
+        }
+        homeUpdateBody = TextView(this).apply {
+            textSize = 13f
+            setTextColor(UiKit.TEXT_SECONDARY)
+            setLineSpacing(dp(2).toFloat(), 1f)
+            setPadding(0, dp(3), 0, dp(6))
+        }
+        homeUpdateBanner.addView(homeUpdateTitle)
+        homeUpdateBanner.addView(homeUpdateBody)
+        val homeUpdRow = UiKit.buttonRow(this, homeUpdateBanner)
+        homeUpdatePrimaryBtn = btn(homeUpdRow, "⬇ আপডেট করুন", UiKit.BtnStyle.PRIMARY, weight = 1f) {
+            val info = pendingUpdate
+            if (info != null) downloadUpdate(info) else checkUpdate(manual = true)
+        }
+        btn(homeUpdRow, "GitHub পেজ", UiKit.BtnStyle.OUTLINE, weight = 1f) {
+            Updater.openReleasesPage(this)
+        }
+        tabHome.addView(homeUpdateBanner)
+
         val statusCard = cardIcon(
             tabHome, "✓", "সিস্টেম অবস্থা",
             "ডায়ালার, ভয়েস, অনুমতি ও API প্রস্তুতি",
@@ -1292,9 +1332,15 @@ class MainActivity : Activity() {
         }
 
         val updCard = cardIcon(tabMore, "↻", "অটো আপডেট", null, UiKit.INFO_BG, UiKit.INFO_TEXT)
-        updateText = label(updCard, "বর্তমান সংস্করণ: v" + Updater.currentVersionName(this) +
-            " · নতুন সংস্করণ এলে জানানো হবে।", 13f, UiKit.TEXT_SECONDARY)
-        btn(updCard, "আপডেট আছে কিনা দেখুন", UiKit.BtnStyle.OUTLINE) { checkUpdate(manual = true) }
+        updateText = label(
+            updCard,
+            "বর্তমান সংস্করণ: v${Updater.currentVersionName(this)} (code ${Updater.currentVersionCode(this)})" +
+                " · আপডেট চেক হচ্ছে…",
+            13f, UiKit.TEXT_SECONDARY
+        )
+        val updBtnRow = UiKit.buttonRow(this, updCard)
+        btn(updBtnRow, "↻ আপডেট চেক", UiKit.BtnStyle.PRIMARY, weight = 1f) { checkUpdate(manual = true) }
+        btn(updBtnRow, "GitHub রিলিজ পেজ", UiKit.BtnStyle.OUTLINE, weight = 1f) { Updater.openReleasesPage(this) }
 
         val logCard = cardIcon(tabMore, ">_", "লাইভ লগ", null, UiKit.PRIMARY_SOFT, UiKit.BRAND)
         val consoleBox = LinearLayout(this).apply {
@@ -1399,9 +1445,14 @@ class MainActivity : Activity() {
         refreshRecordings()
         refreshAiCallLogs()
         refreshSimList()
-        if (!updateCheckedThisOpen) {
-            updateCheckedThisOpen = true
-            handler.postDelayed({ checkUpdate(manual = false) }, 2_000)
+        val now = System.currentTimeMillis()
+        val stale = lastUpdateCheckMs == 0L || lastUpdateCheckFailed || (now - lastUpdateCheckMs) > 10 * 60_000L
+        val pending = pendingUpdate
+        if (pending != null && !CallEngine.busy && !ServiceState.running &&
+            shownDialogVersionCode != pending.versionCode) {
+            handler.postDelayed({ showUpdateDialog(pending) }, 600)
+        } else if (stale && !updateChecking) {
+            handler.postDelayed({ checkUpdate(manual = false) }, 1_500)
         }
     }
 
@@ -2426,48 +2477,111 @@ class MainActivity : Activity() {
     // ------------------------------------------------ অটো আপডেট
 
     private fun checkUpdate(manual: Boolean) {
+        if (updateChecking) {
+            if (manual) toast("আপডেট চেক চলছে…")
+            return
+        }
         if (CallEngine.busy || ServiceState.running) {
             if (manual) toast("কল/কিউ চলছে — শেষ হলে আপডেট দেখা হবে")
             else AppLog.add(this, "আপডেট চেক পরে হবে (কল/কিউ চলছে)")
             return
         }
-        if (manual) toast("আপডেট দেখা হচ্ছে…")
+        updateChecking = true
+        lastUpdateCheckMs = System.currentTimeMillis()
+        if (manual) toast("GitHub-এ নতুন আপডেট দেখা হচ্ছে…")
+        if (::updateText.isInitialized) {
+            updateText.text = "বর্তমান সংস্করণ: v${Updater.currentVersionName(this)} (code ${Updater.currentVersionCode(this)}) · GitHub চেক হচ্ছে…"
+        }
         Thread {
-            try {
-                val info = Updater.checkLatest(this)
-                handler.post {
-                    if (info == null) {
-                        if (::updateText.isInitialized) {
-                            updateText.text = "বর্তমান সংস্করণ: v" +
-                                Updater.currentVersionName(this) + " — এটাই সর্বশেষ ✓"
-                        }
-                        if (manual) toast("সর্বশেষ সংস্করণই আছে")
-                    } else {
-                        pendingUpdate = info
-                        showUpdateDialog(info)
-                    }
-                }
+            val result = try {
+                Updater.checkLatestResult(this)
             } catch (e: Exception) {
-                handler.post {
-                    AppLog.add(this, "আপডেট চেক হয়নি: ${e.message}")
-                    if (manual) toast("আপডেট চেক হয়নি: ${e.message}")
+                UpdateCheckResult.Error(e.message ?: "নেটওয়ার্ক সমস্যা — ইন্টারনেট চেক করুন")
+            }
+            handler.post {
+                updateChecking = false
+                when (result) {
+                    is UpdateCheckResult.UpToDate -> {
+                        lastUpdateCheckFailed = false
+                        pendingUpdate = null
+                        if (::homeUpdateBanner.isInitialized) homeUpdateBanner.visibility = View.GONE
+                        if (::updateText.isInitialized) {
+                            updateText.text = "বর্তমান সংস্করণ: v${result.currentVersion} (code ${Updater.currentVersionCode(this)})" +
+                                " · GitHub সর্বশেষ: v${result.remoteVersion} — এটাই সর্বশেষ ✓"
+                            updateText.setTextColor(UiKit.PRIMARY_SOFT_TEXT)
+                        }
+                        if (manual) toast("সর্বশেষ সংস্করণই আছে (v${result.remoteVersion})")
+                    }
+                    is UpdateCheckResult.Available -> {
+                        val info = result.info
+                        lastUpdateCheckFailed = false
+                        pendingUpdate = info
+                        val sizeMb = if (info.apkSize > 0) "%.1f MB".format(info.apkSize / 1048576.0) else "?"
+                        if (::updateText.isInitialized) {
+                            updateText.text = "🎉 নতুন সংস্করণ v${info.versionName} পাওয়া গেছে ($sizeMb)!" +
+                                " · বর্তমান: v${Updater.currentVersionName(this)}"
+                            updateText.setTextColor(UiKit.BRAND)
+                        }
+                        showHomeUpdateAvailable(info, sizeMb)
+                        AppLog.add(this, "নতুন আপডেট পাওয়া গেছে: v${info.versionName} ($sizeMb)")
+                        if (manual || shownDialogVersionCode != info.versionCode) {
+                            showUpdateDialog(info)
+                        }
+                    }
+                    is UpdateCheckResult.Error -> {
+                        lastUpdateCheckFailed = true
+                        pendingUpdate = null
+                        if (::updateText.isInitialized) {
+                            updateText.text = "বর্তমান: v${Updater.currentVersionName(this)} (code ${Updater.currentVersionCode(this)})\n" +
+                                "⚠ আপডেট চেক হয়নি: ${result.reasonBn}"
+                            updateText.setTextColor(UiKit.WARN_TEXT)
+                        }
+                        showHomeUpdateWarning(result.reasonBn)
+                        AppLog.add(this, "আপডেট চেক হয়নি: ${result.reasonBn}")
+                        if (manual) toast("আপডেট চেক হয়নি: ${result.reasonBn}")
+                    }
                 }
             }
         }.start()
     }
 
+    private fun showHomeUpdateAvailable(info: UpdateInfo, sizeMb: String) {
+        if (!::homeUpdateBanner.isInitialized) return
+        homeUpdateBanner.visibility = View.VISIBLE
+        homeUpdateBanner.background = UiKit.rounded(UiKit.PRIMARY_SOFT, dp(16).toFloat(), UiKit.PRIMARY, dp(1))
+        homeUpdateTitle.text = "🎉 নতুন আপডেট এসেছে: v${info.versionName} ($sizeMb)"
+        homeUpdateTitle.setTextColor(UiKit.BRAND)
+        homeUpdateBody.text = info.notes.lineSequence().firstOrNull { it.isNotBlank() }?.take(140)
+            ?: "নতুন সংস্করণ ডাউনলোড করে আগের অ্যাপের উপরেই install করুন — ডেটা থাকবে।"
+        homeUpdatePrimaryBtn.text = "⬇ ডাউনলোড ও আপডেট"
+    }
+
+    private fun showHomeUpdateWarning(reason: String) {
+        if (!::homeUpdateBanner.isInitialized) return
+        homeUpdateBanner.visibility = View.VISIBLE
+        homeUpdateBanner.background = UiKit.rounded(UiKit.WARN_BG, dp(16).toFloat(), UiKit.WARN_BORDER, dp(1))
+        homeUpdateTitle.text = "⚠ অটো আপডেট চেক হয়নি"
+        homeUpdateTitle.setTextColor(UiKit.WARN_TEXT)
+        homeUpdateBody.text = reason
+        homeUpdatePrimaryBtn.text = "↻ আবার চেষ্টা"
+    }
+
     private fun showUpdateDialog(info: UpdateInfo) {
+        if (isFinishing || isDestroyed) return
         if (CallEngine.busy || ServiceState.running) {
             AppLog.add(this, "নতুন সংস্করণ v${info.versionName} আছে — কল শেষ হলে আপডেট করুন")
             return
         }
+        shownDialogVersionCode = info.versionCode
         val sizeMb = if (info.apkSize > 0) "%.1f MB".format(info.apkSize / 1048576.0) else "?"
         AlertDialog.Builder(this)
             .setTitle("নতুন সংস্করণ v${info.versionName} এসেছে")
-            .setMessage("আকার: $sizeMb\n\n${info.notes.take(600)}\n\n" +
+            .setMessage("বর্তমান: v${Updater.currentVersionName(this)} → নতুন: v${info.versionName}\n" +
+                "আকার: $sizeMb\n\n${info.notes.take(600)}\n\n" +
                 "ডাউনলোডের পর Android Install চাপতে বলবে। " +
                 "ডেটা (কিউ, রেকর্ডিং, key) মুছবে না।")
             .setPositiveButton("ডাউনলোড করে আপডেট") { _, _ -> downloadUpdate(info) }
+            .setNeutralButton("GitHub পেজ") { _, _ -> Updater.openReleasesPage(this) }
             .setNegativeButton("পরে", null)
             .show()
     }

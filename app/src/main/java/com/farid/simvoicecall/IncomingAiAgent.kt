@@ -337,6 +337,45 @@ object IncomingAiAgent {
         }
 
         val voiceMode = Prefs.getString(ctx, Prefs.AI_VOICE_MODE, "DEVICE_TTS")
+        if (voiceMode == "ELEVENLABS") {
+            val elevenKey = SecureStore.elevenKey(ctx)
+            val voiceId = Prefs.getString(ctx, Prefs.ELEVEN_VOICE_ID, "").trim()
+            val modelId = Prefs.getString(ctx, Prefs.ELEVEN_MODEL_ID, ElevenLabsClient.MODELS[0].first)
+            val stability = Prefs.getInt(ctx, Prefs.ELEVEN_STABILITY, 50) / 100f
+            val similarity = Prefs.getInt(ctx, Prefs.ELEVEN_SIMILARITY, 78) / 100f
+            if (elevenKey.isNotEmpty() && voiceId.isNotEmpty() && isOnline(ctx)) {
+                io.execute {
+                    try {
+                        val mp3File = File(ctx.cacheDir, "ai_clone_${System.currentTimeMillis()}.mp3")
+                        ElevenLabsClient.synthesizeToFile(
+                            elevenKey, voiceId, modelId, text, stability, similarity, mp3File
+                        )
+                        handler.post {
+                            if (!active || myRun != runId) {
+                                try { mp3File.delete() } catch (e: Exception) {}
+                                return@post
+                            }
+                            VoicePlayer.play(ctx, VoiceSource.Rec(mp3File, "CLONE"), 1, boost = true,
+                                done = {
+                                    try { mp3File.delete() } catch (e: Exception) {}
+                                    onSpoken()
+                                },
+                                error = {
+                                    try { mp3File.delete() } catch (e: Exception) {}
+                                    speakWithDeviceTts(ctx, myRun, text, onSpoken)
+                                })
+                        }
+                    } catch (e: Exception) {
+                        handler.post {
+                            if (!active || myRun != runId) return@post
+                            AppLog.add(ctx, "ElevenLabs ক্লোন ব্যর্থ (${e.message}), বাংলা TTS ব্যবহার হচ্ছে")
+                            speakWithDeviceTts(ctx, myRun, text, onSpoken)
+                        }
+                    }
+                }
+                return
+            }
+        }
         if (voiceMode == "GEMINI_TTS") {
             val ttsModel = Prefs.getString(ctx, Prefs.GEMINI_TTS_MODEL, GeminiClient.FALLBACK_TTS_MODELS[0])
             val voiceName = Prefs.getString(ctx, Prefs.GEMINI_VOICE, "Kore")

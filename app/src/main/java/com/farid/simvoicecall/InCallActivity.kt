@@ -56,8 +56,8 @@ class InCallActivity : Activity() {
                     WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
             )
         }
-        window.statusBarColor = Color.parseColor("#082917")
-        window.navigationBarColor = Color.parseColor("#0E3B21")
+        window.statusBarColor = UiKit.BRAND_DARK
+        window.navigationBarColor = Color.parseColor("#0B301B")
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -66,8 +66,8 @@ class InCallActivity : Activity() {
             setPadding(UiKit.dp(this@InCallActivity, 24), UiKit.dp(this@InCallActivity, 32),
                 UiKit.dp(this@InCallActivity, 24), UiKit.dp(this@InCallActivity, 24))
             background = UiKit.gradient(
-                Color.parseColor("#082917"),
-                Color.parseColor("#14532D"),
+                UiKit.BRAND_DARK,
+                UiKit.BRAND,
                 orientation = GradientDrawable.Orientation.TOP_BOTTOM
             )
         }
@@ -106,8 +106,10 @@ class InCallActivity : Activity() {
             setTextColor(Color.parseColor("#DCFCE7"))
             gravity = Gravity.CENTER
             background = UiKit.rounded(
-                Color.parseColor("#26FFFFFF"),
-                UiKit.dp(this@InCallActivity, 20).toFloat()
+                Color.parseColor("#24FFFFFF"),
+                UiKit.dp(this@InCallActivity, 20).toFloat(),
+                Color.parseColor("#38BBF7D0"),
+                UiKit.dp(this@InCallActivity, 1)
             )
             setPadding(
                 UiKit.dp(this@InCallActivity, 16),
@@ -129,9 +131,9 @@ class InCallActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
             background = UiKit.rounded(
-                Color.parseColor("#24FFFFFF"),
-                UiKit.dp(this@InCallActivity, 18).toFloat(),
-                Color.parseColor("#38BBF7D0"),
+                Color.parseColor("#28062916"),
+                UiKit.dp(this@InCallActivity, 20).toFloat(),
+                Color.parseColor("#55BBF7D0"),
                 UiKit.dp(this@InCallActivity, 1)
             )
             setPadding(
@@ -364,7 +366,12 @@ class InCallActivity : Activity() {
             )
             aiPanel.visibility = View.VISIBLE
             pad.visibility = View.GONE
-            aiPhaseText.text = "🤖 ${IncomingAiAgent.statusBn}"
+            val voiceTag = when (Prefs.getString(this, Prefs.AI_VOICE_MODE, "DEVICE_TTS")) {
+                "ELEVENLABS" -> " · 🧬 ক্লোন কণ্ঠ"
+                "GEMINI_TTS" -> " · ✦ Gemini কণ্ঠ"
+                else -> ""
+            }
+            aiPhaseText.text = "🤖 ${IncomingAiAgent.statusBn}$voiceTag"
             val recent = IncomingAiAgent.transcriptSnapshot().takeLast(4)
             val lines = recent.map { m ->
                 if (m.role == "model") "Gemini: ${m.text}" else "কলার: ${m.text}"

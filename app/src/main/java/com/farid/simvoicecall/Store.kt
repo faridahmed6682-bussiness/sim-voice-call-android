@@ -79,6 +79,11 @@ object Prefs {
     const val AI_SCHEDULE_START_HOUR = "aiScheduleStartHour"
     const val AI_SCHEDULE_END_HOUR = "aiScheduleEndHour"
     const val GEMINI_KEY_CURSOR = "geminiKeyCursor"
+    const val ELEVEN_VOICE_ID = "elevenVoiceId"
+    const val ELEVEN_VOICE_NAME = "elevenVoiceName"
+    const val ELEVEN_MODEL_ID = "elevenModelId"
+    const val ELEVEN_STABILITY = "elevenStabilityX100"
+    const val ELEVEN_SIMILARITY = "elevenSimilarityX100"
 
     fun calledOrderIds(ctx: Context): MutableSet<String> =
         (p(ctx).getStringSet(CALLED_ORDER_IDS, emptySet()) ?: emptySet()).toMutableSet()
@@ -121,8 +126,14 @@ object SecureStore {
     fun saveGeminiKeyPoolJson(ctx: Context, json: String) = saveSecret(ctx, GEMINI_POOL_KEY, json)
     fun geminiKeyPoolJson(ctx: Context): String = secret(ctx, GEMINI_POOL_KEY)
 
+    fun saveElevenKey(ctx: Context, plain: String) = saveSecret(ctx, ELEVEN_KEY, plain)
+    fun elevenKey(ctx: Context): String = secret(ctx, ELEVEN_KEY)
+    fun hasElevenKey(ctx: Context): Boolean = elevenKey(ctx).isNotEmpty()
+    fun removeElevenKey(ctx: Context) = saveSecret(ctx, ELEVEN_KEY, "")
+
     private const val GEMINI_KEY = "geminiKeyEnc"
     private const val GEMINI_POOL_KEY = "geminiKeyPoolEnc"
+    private const val ELEVEN_KEY = "elevenKeyEnc"
 
     private fun saveSecret(ctx: Context, name: String, plain: String) {
         if (plain.isBlank()) {

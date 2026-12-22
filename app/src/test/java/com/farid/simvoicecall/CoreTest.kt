@@ -297,4 +297,13 @@ class CoreTest {
         assertTrue(csv.contains("outgoing,করিম,+8801712345678,answered"))
         assertTrue(csv.contains("incoming_ai,রহিম,+8801812345678,ai_handled,35,3,পার্সেল,yes"))
     }
+
+    @Test fun elevenLabsVoiceItemLabels() {
+        val cloned = ElevenLabsClient.VoiceItem("v1", "Amar Voice", "cloned")
+        val premade = ElevenLabsClient.VoiceItem("v2", "Rachel", "premade")
+        assertTrue(cloned.isCloned)
+        assertTrue(!premade.isCloned)
+        assertEquals("Amar Voice (ক্লোন)", cloned.displayLabel())
+        assertEquals("Rachel (premade)", premade.displayLabel())
+    }
 }

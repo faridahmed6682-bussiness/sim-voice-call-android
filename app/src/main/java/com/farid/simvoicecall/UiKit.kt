@@ -26,19 +26,23 @@ import android.widget.AdapterView
  * Emerald Business Telephony palette, rounded cards, ripple feedback, 48dp+ touch targets.
  */
 object UiKit {
-    // Palette
-    val BG_CANVAS = Color.parseColor("#F2F6F3")
+    // Palette — Emerald Executive Telephony
+    val BG_CANVAS = Color.parseColor("#EEF3F0")
     val SURFACE = Color.parseColor("#FFFFFF")
-    val SURFACE_SUBTLE = Color.parseColor("#F7FAF8")
-    val BORDER = Color.parseColor("#DCE7E0")
+    val SURFACE_SUBTLE = Color.parseColor("#F5F9F6")
+    val BORDER = Color.parseColor("#D5E2D9")
     val BORDER_FOCUS = Color.parseColor("#15803D")
 
-    val BRAND_DARK = Color.parseColor("#0B3A20")
+    val BRAND_DARK = Color.parseColor("#062916")
     val BRAND = Color.parseColor("#14532D")
     val BRAND_MID = Color.parseColor("#166534")
     val PRIMARY = Color.parseColor("#15803D")
-    val PRIMARY_SOFT = Color.parseColor("#E6F4EC")
-    val PRIMARY_SOFT_TEXT = Color.parseColor("#14532D")
+    val PRIMARY_SOFT = Color.parseColor("#E3F3EA")
+    val PRIMARY_SOFT_TEXT = Color.parseColor("#114B29")
+
+    val CLONE_ACCENT = Color.parseColor("#6D28D9")
+    val CLONE_SOFT = Color.parseColor("#F3E8FF")
+    val CLONE_TEXT = Color.parseColor("#5B21B6")
 
     val WARN_BG = Color.parseColor("#FFFBEB")
     val WARN_BORDER = Color.parseColor("#FCD34D")
@@ -49,14 +53,17 @@ object UiKit {
     val DANGER_TEXT = Color.parseColor("#991B1B")
 
     val INFO_BG = Color.parseColor("#EFF6FF")
-    val INFO_TEXT = Color.parseColor("#1E40AF")
+    val INFO_TEXT = Color.parseColor("#1D4ED8")
 
-    val TEXT_PRIMARY = Color.parseColor("#0E2016")
-    val TEXT_SECONDARY = Color.parseColor("#475B4F")
-    val TEXT_MUTED = Color.parseColor("#6B7F73")
+    val TEAL = Color.parseColor("#0F766E")
+    val TEAL_SOFT = Color.parseColor("#CCFBF1")
 
-    val CONSOLE_BG = Color.parseColor("#0E1B13")
-    val CONSOLE_TEXT = Color.parseColor("#B9F6CA")
+    val TEXT_PRIMARY = Color.parseColor("#0B1F14")
+    val TEXT_SECONDARY = Color.parseColor("#3E5447")
+    val TEXT_MUTED = Color.parseColor("#62786B")
+
+    val CONSOLE_BG = Color.parseColor("#0B1811")
+    val CONSOLE_TEXT = Color.parseColor("#A7F3D0")
 
     fun dp(ctx: Context, v: Int): Int = (v * ctx.resources.displayMetrics.density).toInt()
 
@@ -94,7 +101,7 @@ object UiKit {
     )
 
     fun inputBackground(ctx: Context): StateListDrawable {
-        val r = dp(ctx, 12).toFloat()
+        val r = dp(ctx, 14).toFloat()
         return StateListDrawable().apply {
             addState(
                 intArrayOf(android.R.attr.state_focused),
@@ -107,13 +114,13 @@ object UiKit {
         }
     }
 
-    /** Crisp white card with rounded corners, hairline border, and subtle elevation. */
-    fun card(ctx: Context, parent: LinearLayout, marginBottomDp: Int = 12): LinearLayout {
+    /** Crisp white card with rounded corners, hairline border, and refined elevation. */
+    fun card(ctx: Context, parent: LinearLayout, marginBottomDp: Int = 14): LinearLayout {
         val c = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            background = rounded(SURFACE, dp(ctx, 16).toFloat(), BORDER, dp(ctx, 1))
-            setPadding(dp(ctx, 16), dp(ctx, 14), dp(ctx, 16), dp(ctx, 14))
-            elevation = dp(ctx, 1).toFloat()
+            background = rounded(SURFACE, dp(ctx, 18).toFloat(), BORDER, dp(ctx, 1))
+            setPadding(dp(ctx, 16), dp(ctx, 15), dp(ctx, 16), dp(ctx, 15))
+            elevation = dp(ctx, 2).toFloat()
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -140,9 +147,57 @@ object UiKit {
                 textSize = 13f
                 setTextColor(TEXT_MUTED)
                 setLineSpacing(dp(ctx, 2).toFloat(), 1f)
-                setPadding(0, 0, 0, dp(ctx, 8))
+                setPadding(0, 0, 0, dp(ctx, 9))
             })
         }
+    }
+
+    /** Elevated card header with rounded tinted icon emblem for instant visual hierarchy. */
+    fun cardHeader(
+        ctx: Context,
+        parent: LinearLayout,
+        icon: String,
+        title: String,
+        subtitle: String? = null,
+        badgeBg: Int = PRIMARY_SOFT,
+        badgeFg: Int = BRAND
+    ) {
+        val row = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(ctx, 8))
+        }
+        row.addView(TextView(ctx).apply {
+            text = icon
+            textSize = 18f
+            gravity = Gravity.CENTER
+            setTextColor(badgeFg)
+            background = rounded(badgeBg, dp(ctx, 12).toFloat())
+            layoutParams = LinearLayout.LayoutParams(dp(ctx, 40), dp(ctx, 40)).apply {
+                setMargins(0, 0, dp(ctx, 12), 0)
+            }
+        })
+        val col = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        col.addView(TextView(ctx).apply {
+            text = title
+            textSize = 16f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(TEXT_PRIMARY)
+        })
+        if (subtitle != null) {
+            col.addView(TextView(ctx).apply {
+                text = subtitle
+                textSize = 12f
+                setTextColor(TEXT_MUTED)
+                setLineSpacing(dp(ctx, 2).toFloat(), 1f)
+                setPadding(0, dp(ctx, 2), 0, 0)
+            })
+        }
+        row.addView(col)
+        parent.addView(row)
     }
 
     fun bodyText(
@@ -187,31 +242,43 @@ object UiKit {
         setTextColor(textColor)
         typeface = Typeface.DEFAULT_BOLD
         background = rounded(bgColor, dp(ctx, 20).toFloat())
-        setPadding(dp(ctx, 10), dp(ctx, 5), dp(ctx, 10), dp(ctx, 5))
+        setPadding(dp(ctx, 11), dp(ctx, 5), dp(ctx, 11), dp(ctx, 5))
         gravity = Gravity.CENTER
     }
 
-    /** KPI metric tile used in 2x2 summary grids. */
-    fun kpiTile(ctx: Context, title: String, initialValue: String = "0"): Pair<LinearLayout, TextView> {
+    /** KPI metric tile with top accent strip used in 2x2 summary grids. */
+    fun kpiTile(
+        ctx: Context,
+        title: String,
+        initialValue: String = "0",
+        accentColor: Int = PRIMARY
+    ): Pair<LinearLayout, TextView> {
         val box = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            background = rounded(SURFACE, dp(ctx, 14).toFloat(), BORDER, dp(ctx, 1))
-            setPadding(dp(ctx, 12), dp(ctx, 10), dp(ctx, 12), dp(ctx, 10))
+            background = rounded(SURFACE, dp(ctx, 16).toFloat(), BORDER, dp(ctx, 1))
+            elevation = dp(ctx, 2).toFloat()
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                 setMargins(dp(ctx, 4), dp(ctx, 4), dp(ctx, 4), dp(ctx, 4))
             }
         }
+        box.addView(View(ctx).apply {
+            background = rounded(accentColor, dp(ctx, 2).toFloat())
+            layoutParams = LinearLayout.LayoutParams(dp(ctx, 28), dp(ctx, 4)).apply {
+                setMargins(dp(ctx, 14), dp(ctx, 10), 0, 0)
+            }
+        })
         val valueTv = TextView(ctx).apply {
             text = initialValue
-            textSize = 22f
-            setTextColor(BRAND)
+            textSize = 24f
+            setTextColor(TEXT_PRIMARY)
             typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(ctx, 14), dp(ctx, 4), dp(ctx, 14), 0)
         }
         val titleTv = TextView(ctx).apply {
             text = title
             textSize = 12f
             setTextColor(TEXT_MUTED)
-            setPadding(0, dp(ctx, 2), 0, 0)
+            setPadding(dp(ctx, 14), dp(ctx, 1), dp(ctx, 14), dp(ctx, 12))
         }
         box.addView(valueTv)
         box.addView(titleTv)

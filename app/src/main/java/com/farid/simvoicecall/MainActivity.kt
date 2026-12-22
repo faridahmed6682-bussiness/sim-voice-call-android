@@ -114,6 +114,14 @@ class MainActivity : Activity() {
     private lateinit var aiLogsBox: LinearLayout
     private lateinit var diagBox: LinearLayout
     private lateinit var profileSpinner: Spinner
+    private lateinit var elevenKeyField: EditText
+    private lateinit var elevenKeyStatus: TextView
+    private lateinit var elevenVoiceIdField: EditText
+    private lateinit var elevenVoiceSpinner: Spinner
+    private lateinit var elevenStabilityLabel: TextView
+    private lateinit var elevenSimilarityLabel: TextView
+    private var elevenVoices: List<ElevenLabsClient.VoiceItem> = emptyList()
+    private var elevenSpinnerReady = false
     private var geminiTextModels: List<String> = GeminiClient.FALLBACK_TEXT_MODELS
     private var geminiTtsModels: List<String> = GeminiClient.FALLBACK_TTS_MODELS
     private var simHandles: List<Pair<android.telecom.PhoneAccountHandle, String>> = emptyList()
@@ -148,6 +156,19 @@ class MainActivity : Activity() {
     private fun card(parent: LinearLayout, title: String? = null, subtitle: String? = null): LinearLayout {
         val c = UiKit.card(this, parent)
         if (title != null) UiKit.cardTitle(this, c, title, subtitle)
+        return c
+    }
+
+    private fun cardIcon(
+        parent: LinearLayout,
+        icon: String,
+        title: String,
+        subtitle: String? = null,
+        badgeBg: Int = UiKit.PRIMARY_SOFT,
+        badgeFg: Int = UiKit.BRAND
+    ): LinearLayout {
+        val c = UiKit.card(this, parent)
+        UiKit.cardHeader(this, c, icon, title, subtitle, badgeBg, badgeFg)
         return c
     }
 
@@ -226,7 +247,22 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
             background = UiKit.gradient(UiKit.BRAND_DARK, UiKit.BRAND_MID)
             setPadding(dp(16), dp(14), dp(16), dp(14))
-            elevation = dp(3).toFloat()
+            elevation = dp(4).toFloat()
+        }
+        val brandEmblem = TextView(this).apply {
+            text = "☎"
+            textSize = 20f
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            background = UiKit.rounded(
+                Color.parseColor("#2AFFFFFF"),
+                dp(14).toFloat(),
+                Color.parseColor("#44BBF7D0"),
+                dp(1)
+            )
+            layoutParams = LinearLayout.LayoutParams(dp(42), dp(42)).apply {
+                setMargins(0, 0, dp(12), 0)
+            }
         }
         val titleCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -239,15 +275,16 @@ class MainActivity : Activity() {
             setTextColor(Color.WHITE)
         })
         titleCol.addView(TextView(this).apply {
-            text = "বাংলা অটো ভয়েস কল ও বাল্ক ডায়ালার"
+            text = "বাংলা অটো কল · Gemini AI ও ভয়েস ক্লোন"
             textSize = 12f
-            setTextColor(Color.parseColor("#C6F6D5"))
+            setTextColor(Color.parseColor("#BBF7D0"))
         })
         headerServicePill = UiKit.pill(
             this, "● বন্ধ",
             bgColor = Color.parseColor("#2AFFFFFF"),
             textColor = Color.WHITE
         )
+        header.addView(brandEmblem)
         header.addView(titleCol)
         header.addView(headerServicePill)
         shell.addView(header)
@@ -270,7 +307,11 @@ class MainActivity : Activity() {
         tabScrolls.forEach { frame.addView(it) }
 
         // ============================================================ TAB 1: হোম
-        val statusCard = card(tabHome, "সিস্টেম অবস্থা")
+        val statusCard = cardIcon(
+            tabHome, "✓", "সিস্টেম অবস্থা",
+            "ডায়ালার, ভয়েস, অনুমতি ও API প্রস্তুতি",
+            UiKit.PRIMARY_SOFT, UiKit.BRAND
+        )
         val pillRow = UiKit.flowRow(this, statusCard)
         pillDialer = UiKit.pill(this, "ডায়ালার: চেক…").apply {
             layoutParams = LinearLayout.LayoutParams(
@@ -296,8 +337,8 @@ class MainActivity : Activity() {
 
         // 2x2 KPI grid
         val kpiRow1 = UiKit.buttonRow(this, tabHome)
-        val (tileCalls, tvCalls) = UiKit.kpiTile(this, "আজকের কল", "০")
-        val (tileAns, tvAns) = UiKit.kpiTile(this, "আজকের উত্তর", "০")
+        val (tileCalls, tvCalls) = UiKit.kpiTile(this, "আজকের কল", "০", UiKit.PRIMARY)
+        val (tileAns, tvAns) = UiKit.kpiTile(this, "আজকের উত্তর", "০", UiKit.TEAL)
         kpiCalls = tvCalls; kpiAnswered = tvAns
         kpiRow1.addView(tileCalls); kpiRow1.addView(tileAns)
         val kpiRow2 = LinearLayout(this).apply {
@@ -306,17 +347,18 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { setMargins(0, 0, 0, dp(12)) }
         }
-        val (tileMin, tvMin) = UiKit.kpiTile(this, "আনুমানিক মিনিট", "০")
-        val (tileRem, tvRem) = UiKit.kpiTile(this, "কিউতে বাকি", "০")
+        val (tileMin, tvMin) = UiKit.kpiTile(this, "আনুমানিক মিনিট", "০", UiKit.INFO_TEXT)
+        val (tileRem, tvRem) = UiKit.kpiTile(this, "কিউতে বাকি", "০", UiKit.CLONE_ACCENT)
         kpiMinutes = tvMin; kpiRemaining = tvRem
         kpiRow2.addView(tileMin); kpiRow2.addView(tileRem)
         tabHome.addView(kpiRow2)
 
         // Manual quick test call card
-        val quickCard = card(
-            tabHome,
+        val quickCard = cardIcon(
+            tabHome, "📞",
             "দ্রুত টেস্ট কল",
-            "নিজের SIM থেকে একটি নম্বরে কল করে লাউডস্পিকারে ভয়েস টেস্ট করুন।"
+            "নিজের SIM থেকে একটি নম্বরে কল করে লাউডস্পিকারে ভয়েস টেস্ট করুন।",
+            UiKit.TEAL_SOFT, UiKit.TEAL
         )
         manualPhone = field(quickCard, "মোবাইল নম্বর (01XXXXXXXXX)")
         manualPhone.inputType = InputType.TYPE_CLASS_PHONE
@@ -346,10 +388,11 @@ class MainActivity : Activity() {
         )
 
         // Setup checklist card
-        val setupCard = card(
-            tabHome,
+        val setupCard = cardIcon(
+            tabHome, "⚙",
             "সেটআপ ও অনুমতি",
-            "সঠিক উত্তর-ধরা (STATE_ACTIVE) ও ব্যাকগ্রাউন্ড কিউ চালু রাখার জন্য নিচের সেটিংসগুলো দিন।"
+            "সঠিক উত্তর-ধরা (STATE_ACTIVE) ও ব্যাকগ্রাউন্ড কিউ চালু রাখার জন্য নিচের সেটিংসগুলো দিন।",
+            UiKit.INFO_BG, UiKit.INFO_TEXT
         )
         btn(setupCard, "ডিফল্ট ডায়ালার করুন (সুপারিশ)", UiKit.BtnStyle.PRIMARY) { requestDialerRole() }
         val sRow1 = UiKit.buttonRow(this, setupCard)
@@ -372,10 +415,11 @@ class MainActivity : Activity() {
         }
 
         // ============================================================ TAB 2: ভয়েস
-        val voiceModeCard = card(
-            tabVoice,
+        val voiceModeCard = cardIcon(
+            tabVoice, "♪",
             "ভয়েস মোড বাছাই",
-            "সব কলের জন্য কোন ধরনের ভয়েস বাজবে তা এখান থেকে নির্ধারণ করুন।"
+            "সব কলের জন্য কোন ধরনের ভয়েস বাজবে তা এখান থেকে নির্ধারণ করুন।",
+            UiKit.PRIMARY_SOFT, UiKit.BRAND
         )
         val sourceGroup = RadioGroup(this)
         fun styledRadio(id: Int, text: String) = RadioButton(this).apply {
@@ -418,10 +462,11 @@ class MainActivity : Activity() {
         }
         check(voiceModeCard, "ভলিউম বুস্ট (রেকর্ডিং/AI ভয়েস +7dB জোরে)", Prefs.BOOST, false)
 
-        val recCard = card(
-            tabVoice,
+        val recCard = cardIcon(
+            tabVoice, "🎙",
             "নিজের ভয়েস রেকর্ড ও লাইব্রেরি",
-            "মাইক অনুমতি শুধু নিজের গলা রেকর্ড করতে লাগে; কলের কথা রেকর্ড হয় না।"
+            "মাইক অনুমতি শুধু নিজের গলা রেকর্ড করতে লাগে; কলের কথা রেকর্ড হয় না।",
+            UiKit.TEAL_SOFT, UiKit.TEAL
         )
         recordNameField = field(recCard, "রেকর্ডিংয়ের নাম (যেমন: অর্ডার কনফার্ম)")
         val recRow = UiKit.buttonRow(this, recCard)
@@ -437,10 +482,11 @@ class MainActivity : Activity() {
         recordingsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         recCard.addView(recordingsBox)
 
-        val studioCard = card(
-            tabVoice,
+        val studioCard = cardIcon(
+            tabVoice, "✨",
             "লাইভ বাংলা TTS ও AI ভয়েস স্টুডিও",
-            "স্বয়ংক্রিয় উচ্চারণ, স্বাভাবিক বিরতি, গতি ও পিচ ঠিক করে প্রিভিউ শুনুন বা WAV হিসেবে সেভ করুন।"
+            "স্বয়ংক্রিয় উচ্চারণ, স্বাভাবিক বিরতি, গতি ও পিচ ঠিক করে প্রিভিউ শুনুন বা WAV হিসেবে সেভ করুন।",
+            UiKit.INFO_BG, UiKit.INFO_TEXT
         )
         studioText = field(studioCard, "বাংলা/English লেখা", Scripts.DEFAULT_MANUAL, multiline = true)
         label(studioCard, "TTS ভয়েস:", 13f, UiKit.TEXT_MUTED)
@@ -509,8 +555,118 @@ class MainActivity : Activity() {
         }
         btn(studioCard, "✨ AI ভয়েস বানিয়ে সেভ করুন (WAV)", UiKit.BtnStyle.PRIMARY) { generateAiVoice() }
 
+        // ---------- Custom Voice Clone Studio (ElevenLabs)
+        val cloneCard = cardIcon(
+            tabVoice, "🧬",
+            "কাস্টম ভয়েস ক্লোন (ElevenLabs)",
+            "নিজের পরিষ্কার রেকর্ডিং ক্লোন করুন অথবা Voice ID দিয়ে প্রায় হুবহু কণ্ঠে বাংলা অডিও বানান। Key Android Keystore-এ এনক্রিপ্টেড থাকে।",
+            UiKit.CLONE_SOFT, UiKit.CLONE_TEXT
+        )
+        cloneCard.addView(UiKit.pill(
+            this, "ℹ শুধু নিজের অথবা স্পষ্ট অনুমতিপ্রাপ্ত কণ্ঠই ক্লোন করুন",
+            bgColor = UiKit.CLONE_SOFT, textColor = UiKit.CLONE_TEXT
+        ).apply {
+            textSize = 11f
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 0, 0, dp(6)) }
+        })
+        elevenKeyStatus = label(cloneCard, "", 12f, UiKit.CLONE_TEXT)
+        elevenKeyField = field(cloneCard, "ElevenLabs API key (xi-api-key)", password = true)
+        val elKeyRow = UiKit.buttonRow(this, cloneCard)
+        btn(elKeyRow, "key সেভ", UiKit.BtnStyle.PRIMARY, weight = 1f) {
+            val k = elevenKeyField.text.toString().trim()
+            if (k.length < 10) { toast("সঠিক ElevenLabs API key লিখুন"); return@btn }
+            SecureStore.saveElevenKey(this, k)
+            elevenKeyField.setText("")
+            refreshElevenStatus()
+            toast("ElevenLabs API key সেভ হয়েছে (এনক্রিপ্টেড)")
+            AppLog.add(this, "ElevenLabs API key সেভ করা হয়েছে")
+        }
+        btn(elKeyRow, "key মুছুন", UiKit.BtnStyle.DANGER_SOFT, weight = 1f) {
+            SecureStore.removeElevenKey(this)
+            elevenVoices = emptyList()
+            refreshElevenStatus()
+            toast("ElevenLabs API key মুছে ফেলা হয়েছে")
+        }
+        UiKit.divider(this, cloneCard)
+        btn(cloneCard, "↻ ভয়েস তালিকা আনুন (ক্লোন + প্রিমড)", UiKit.BtnStyle.TONAL) {
+            fetchElevenVoices()
+        }
+        val savedVoiceName = Prefs.getString(this, Prefs.ELEVEN_VOICE_NAME, "")
+        val initialSpinnerItems = if (savedVoiceName.isNotBlank()) {
+            listOf("বর্তমান: $savedVoiceName")
+        } else listOf("আগে ভয়েস তালিকা আনুন অথবা নিচে Voice ID দিন")
+        elevenVoiceSpinner = spinner(cloneCard, initialSpinnerItems, 0) { pos ->
+            if (!elevenSpinnerReady || pos <= 0) return@spinner
+            val v = elevenVoices.getOrNull(pos - 1) ?: return@spinner
+            elevenVoiceIdField.setText(v.voiceId)
+            Prefs.putString(this, Prefs.ELEVEN_VOICE_ID, v.voiceId)
+            Prefs.putString(this, Prefs.ELEVEN_VOICE_NAME, v.name)
+            refreshElevenStatus()
+            toast("বাছা ভয়েস: ${v.name}")
+        }
+        label(cloneCard, "Voice ID (সরাসরি পেস্ট করা যায়):", 13f, UiKit.TEXT_MUTED)
+        val elIdRow = UiKit.buttonRow(this, cloneCard)
+        elevenVoiceIdField = field(
+            elIdRow, "Voice ID",
+            Prefs.getString(this, Prefs.ELEVEN_VOICE_ID, ""),
+            weight = 1f
+        )
+        btn(elIdRow, "সেভ", UiKit.BtnStyle.OUTLINE) {
+            val id = elevenVoiceIdField.text.toString().trim()
+            Prefs.putString(this, Prefs.ELEVEN_VOICE_ID, id)
+            if (id.isNotEmpty() && elevenVoices.none { it.voiceId == id }) {
+                Prefs.putString(this, Prefs.ELEVEN_VOICE_NAME, "Custom ID")
+            }
+            refreshElevenStatus()
+            toast(if (id.isEmpty()) "Voice ID খালি করা হয়েছে" else "Voice ID সেভ হয়েছে")
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(dp(76), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                setMargins(dp(4), dp(4), 0, dp(6))
+            }
+        }
+        label(cloneCard, "ভয়েস ক্লোন মডেল:", 13f, UiKit.TEXT_MUTED)
+        val savedElModel = Prefs.getString(this, Prefs.ELEVEN_MODEL_ID, ElevenLabsClient.MODELS[0].first)
+        val elModelIdx = ElevenLabsClient.MODELS.indexOfFirst { it.first == savedElModel }.coerceAtLeast(0)
+        spinner(cloneCard, ElevenLabsClient.MODELS.map { it.second }, elModelIdx) { pos ->
+            Prefs.putString(this, Prefs.ELEVEN_MODEL_ID, ElevenLabsClient.MODELS[pos].first)
+        }
+        elevenStabilityLabel = label(cloneCard, "", 13f, UiKit.TEXT_PRIMARY)
+        cloneCard.addView(SeekBar(this).apply {
+            max = 100
+            progress = Prefs.getInt(this@MainActivity, Prefs.ELEVEN_STABILITY, 50).coerceIn(0, 100)
+            progressTintList = android.content.res.ColorStateList.valueOf(UiKit.CLONE_ACCENT)
+            thumbTintList = android.content.res.ColorStateList.valueOf(UiKit.CLONE_ACCENT)
+            setOnSeekBarChangeListener(seekListener { v ->
+                Prefs.putInt(this@MainActivity, Prefs.ELEVEN_STABILITY, v)
+                refreshElevenToneLabels()
+            })
+        })
+        elevenSimilarityLabel = label(cloneCard, "", 13f, UiKit.TEXT_PRIMARY)
+        cloneCard.addView(SeekBar(this).apply {
+            max = 100
+            progress = Prefs.getInt(this@MainActivity, Prefs.ELEVEN_SIMILARITY, 78).coerceIn(0, 100)
+            progressTintList = android.content.res.ColorStateList.valueOf(UiKit.CLONE_ACCENT)
+            thumbTintList = android.content.res.ColorStateList.valueOf(UiKit.CLONE_ACCENT)
+            setOnSeekBarChangeListener(seekListener { v ->
+                Prefs.putInt(this@MainActivity, Prefs.ELEVEN_SIMILARITY, v)
+                refreshElevenToneLabels()
+            })
+        })
+        btn(cloneCard, "🎙 স্যাম্পল আপলোড করে ক্লোন বানান", UiKit.BtnStyle.OUTLINE) {
+            openVoiceCloneDialog()
+        }
+        btn(cloneCard, "✨ ক্লোন কণ্ঠে ভয়েস বানিয়ে সেভ (MP3)", UiKit.BtnStyle.PRIMARY) {
+            generateElevenLabsVoice()
+        }.apply {
+            background = UiKit.rippleButton(
+                UiKit.CLONE_ACCENT, Color.parseColor("#33FFFFFF"), dp(12).toFloat()
+            )
+        }
+
         // ============================================================ TAB 3: কিউ
-        val qControlCard = card(tabQueue, "Bulk কিউ কন্ট্রোল ও প্রগ্রেস")
+        val qControlCard = cardIcon(tabQueue, "≡", "Bulk কিউ কন্ট্রোল ও প্রগ্রেস", null, UiKit.PRIMARY_SOFT, UiKit.BRAND)
         bulkProgressBar = UiKit.progressBar(this, qControlCard)
         progressText = label(qControlCard, "", 13f, UiKit.TEXT_PRIMARY)
         dailyStatsText = label(qControlCard, "", 13f, UiKit.BRAND)
@@ -544,10 +700,11 @@ class MainActivity : Activity() {
             AutoCallService.sendAction(this, AutoCallService.ACTION_STOP)
         }
 
-        val importCard = card(
-            tabQueue,
+        val importCard = cardIcon(
+            tabQueue, "+",
             "নম্বর যোগ করুন (৫০০–১০০০+)",
-            "শুধু বাংলাদেশি মোবাইল (01[3-9]…) গ্রহণ করা হয়। ডুপ্লিকেট ও ব্লক লিস্টের নম্বর বাদ যাবে।"
+            "শুধু বাংলাদেশি মোবাইল (01[3-9]…) গ্রহণ করা হয়। ডুপ্লিকেট ও ব্লক লিস্টের নম্বর বাদ যাবে।",
+            UiKit.TEAL_SOFT, UiKit.TEAL
         )
         pasteField = field(importCard, "প্রতি লাইনে একটি নম্বর, অথবা CSV: নাম,নম্বর", multiline = true)
         pasteField.minLines = 4
@@ -566,10 +723,11 @@ class MainActivity : Activity() {
         }
         importInfo = label(importCard, "", 13f, UiKit.BRAND)
 
-        val tplCard = card(
-            tabQueue,
+        val tplCard = cardIcon(
+            tabQueue, "✎",
             "স্ক্রিপ্ট টেমপ্লেট লাইব্রেরি",
-            "{greeting} সময় অনুযায়ী সম্ভাষণ ও {name} গ্রাহকের নাম বসাবে।"
+            "{greeting} সময় অনুযায়ী সম্ভাষণ ও {name} গ্রাহকের নাম বসাবে।",
+            UiKit.INFO_BG, UiKit.INFO_TEXT
         )
         templateSpinner = spinner(tplCard, listOf("টেমপ্লেট বাছুন"), 0) { pos ->
             val all = TemplateStore.all(this)
@@ -591,10 +749,11 @@ class MainActivity : Activity() {
         btn(tRow, "+ কাস্টম", UiKit.BtnStyle.TONAL, weight = 1f) { saveCustomTemplateDialog() }
         btn(tRow, "মুছুন", UiKit.BtnStyle.DANGER_SOFT, weight = 1f) { deleteCustomTemplateDialog() }
 
-        val profileCard = card(
-            tabQueue,
+        val profileCard = cardIcon(
+            tabQueue, "❖",
             "ক্যাম্পেইন প্রোফাইল",
-            "ভিন্ন ব্যবসার জন্য স্ক্রিপ্ট, ডিলে, রিপিট ও AI নির্দেশনা এক ট্যাপে বদলান।"
+            "ভিন্ন ব্যবসার জন্য স্ক্রিপ্ট, ডিলে, রিপিট ও AI নির্দেশনা এক ট্যাপে বদলান।",
+            UiKit.CLONE_SOFT, UiKit.CLONE_TEXT
         )
         profileSpinner = spinner(profileCard, listOf("প্রোফাইল বাছুন"), 0) { pos ->
             val list = CampaignProfileStore.list(this)
@@ -604,7 +763,7 @@ class MainActivity : Activity() {
         btn(profRow, "+ বর্তমান সেভ", UiKit.BtnStyle.TONAL, weight = 1f) { saveCampaignProfileDialog() }
         btn(profRow, "মুছুন", UiKit.BtnStyle.DANGER_SOFT, weight = 1f) { deleteCampaignProfileDialog() }
 
-        val paceCard = card(tabQueue, "কল বিরতি, সীমা ও ফলো-আপ")
+        val paceCard = cardIcon(tabQueue, "⏱", "কল বিরতি, সীমা ও ফলো-আপ", null, UiKit.WARN_BG, UiKit.WARN_TEXT)
         label(paceCard, "দুই কলের মাঝে বিরতি:", 13f, UiKit.TEXT_MUTED)
         val delayOptions = listOf(5, 10, 15, 30, 60)
         spinner(paceCard, delayOptions.map { "$it সেকেন্ড" },
@@ -676,7 +835,7 @@ class MainActivity : Activity() {
             }
         }
 
-        val listCard = card(tabQueue, "কিউ তালিকা ও রিপোর্ট")
+        val listCard = cardIcon(tabQueue, "▤", "কিউ তালিকা ও রিপোর্ট", null, UiKit.PRIMARY_SOFT, UiKit.BRAND)
         label(listCard, "ফিল্টার (mark অনুযায়ী):", 13f, UiKit.TEXT_MUTED)
         spinner(listCard, listOf("সব", "উত্তর পেয়েছে", "উত্তর নেই", "ব্যস্ত",
             "কেটে দিয়েছে", "ব্যর্থ", "জানা যায়নি (টাইমার)"), 0) { pos ->
@@ -744,10 +903,11 @@ class MainActivity : Activity() {
         queueText = label(listCard, "", 13f, UiKit.TEXT_PRIMARY)
 
         // ============================================================ TAB 4: ডায়াল
-        val dialCard = card(
-            tabDial,
+        val dialCard = cardIcon(
+            tabDial, "☎",
             "ডায়ালপ্যাড",
-            "999/112 জরুরি, শর্টকোড, ল্যান্ডলাইন ও মোবাইল — যেকোনো নম্বরে কল যাবে।"
+            "999/112 জরুরি, শর্টকোড, ল্যান্ডলাইন ও মোবাইল — যেকোনো নম্বরে কল যাবে।",
+            UiKit.TEAL_SOFT, UiKit.TEAL
         )
         val displayRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -839,10 +999,11 @@ class MainActivity : Activity() {
         }
 
         // ============================================================ TAB 5: আরও
-        val serverCard = card(
-            tabMore,
+        val serverCard = cardIcon(
+            tabMore, "⇄",
             "সার্ভার অর্ডার অটো মোড",
-            "pending/no_response অর্ডার এনে কল করে। অটো-কনফার্ম হয় না — শুধু ম্যানুয়াল বাটনে কনফার্ম।"
+            "pending/no_response অর্ডার এনে কল করে। অটো-কনফার্ম হয় না — শুধু ম্যানুয়াল বাটনে কনফার্ম।",
+            UiKit.INFO_BG, UiKit.INFO_TEXT
         )
         serverUrlField = field(serverCard, "সার্ভার URL",
             Prefs.getString(this, Prefs.SERVER_URL, ServerClient.DEFAULT_BASE))
@@ -873,10 +1034,11 @@ class MainActivity : Activity() {
         }
         btn(serverCard, "শেষ অর্ডার ম্যানুয়াল কনফার্ম", UiKit.BtnStyle.OUTLINE) { manualConfirm() }
 
-        val geminiCard = card(
-            tabMore,
+        val geminiCard = cardIcon(
+            tabMore, "✦",
             "Gemini AI ও বাল্ক API Key পুল",
-            "একাধিক API key দিন — কোনোটিতে কোটা শেষ/429 হলে স্বয়ংক্রিয়ভাবে পরের key ও flash মডেলে চলে যাবে। সব key Keystore-এ এনক্রিপ্টেড থাকে।"
+            "একাধিক API key দিন — কোনোটিতে কোটা শেষ/429 হলে স্বয়ংক্রিয়ভাবে পরের key ও flash মডেলে চলে যাবে। সব key Keystore-এ এনক্রিপ্টেড থাকে।",
+            UiKit.TEAL_SOFT, UiKit.TEAL
         )
         geminiKeyField = field(
             geminiCard,
@@ -932,10 +1094,11 @@ class MainActivity : Activity() {
         btn(gActRow, "লেখা সুন্দর করুন", UiKit.BtnStyle.TONAL, weight = 1f) { geminiScript(improve = true) }
         btn(geminiCard, "✨ Gemini TTS ভয়েস বানিয়ে সেভ", UiKit.BtnStyle.PRIMARY) { geminiTts() }
 
-        val aiIncomingCard = card(
-            tabMore,
+        val aiIncomingCard = cardIcon(
+            tabMore, "🤖",
             "ইনকামিং কল AI অ্যাসিস্ট্যান্ট (Gemini)",
-            "কেউ কল করলে Gemini নিজে বাংলায় কথা বলবে ও সারাংশ রাখবে। (স্পিকার→মাইক ব্রিজ; ডিফল্ট ডায়ালার ও মাইক অনুমতি লাগবে।)"
+            "কেউ কল করলে Gemini নিজে বাংলায় কথা বলবে ও সারাংশ রাখবে। (স্পিকার→মাইক ব্রিজ; ডিফল্ট ডায়ালার ও মাইক অনুমতি লাগবে।)",
+            UiKit.CLONE_SOFT, UiKit.CLONE_TEXT
         )
         check(aiIncomingCard, "ইনকামিং কলে Gemini অ্যাসিস্ট্যান্ট চালু", Prefs.AI_INCOMING_ENABLED, false) { on ->
             if (on) {
@@ -991,13 +1154,29 @@ class MainActivity : Activity() {
             })
         })
 
-        val aiVoiceModes = listOf("দ্রুত ফোনের বাংলা TTS (প্রস্তাবিত)", "Gemini AI ভয়েস (ফলাফল ধীর হতে পারে)")
+        val aiVoiceModes = listOf(
+            "দ্রুত ফোনের বাংলা TTS (প্রস্তাবিত)",
+            "Gemini AI ভয়েস (ফলাফল ধীর হতে পারে)",
+            "ElevenLabs ক্লোন ভয়েস (ফলাফল ধীর হতে পারে)"
+        )
         label(aiIncomingCard, "AI উত্তর দেওয়ার কণ্ঠ:", 13f, UiKit.TEXT_MUTED)
-        spinner(
-            aiIncomingCard, aiVoiceModes,
-            if (Prefs.getString(this, Prefs.AI_VOICE_MODE, "DEVICE_TTS") == "GEMINI_TTS") 1 else 0
-        ) { pos ->
-            Prefs.putString(this, Prefs.AI_VOICE_MODE, if (pos == 1) "GEMINI_TTS" else "DEVICE_TTS")
+        val savedAiVoiceMode = Prefs.getString(this, Prefs.AI_VOICE_MODE, "DEVICE_TTS")
+        val aiVoiceIdx = when (savedAiVoiceMode) {
+            "GEMINI_TTS" -> 1
+            "ELEVENLABS" -> 2
+            else -> 0
+        }
+        spinner(aiIncomingCard, aiVoiceModes, aiVoiceIdx) { pos ->
+            val mode = when (pos) {
+                1 -> "GEMINI_TTS"
+                2 -> "ELEVENLABS"
+                else -> "DEVICE_TTS"
+            }
+            Prefs.putString(this, Prefs.AI_VOICE_MODE, mode)
+            if (mode == "ELEVENLABS" &&
+                (!SecureStore.hasElevenKey(this) || Prefs.getString(this, Prefs.ELEVEN_VOICE_ID, "").isBlank())) {
+                toast("ElevenLabs কণ্ঠ চালু করতে 'ভয়েস' ট্যাবে API key ও Voice ID সেভ করুন")
+            }
         }
         label(aiIncomingCard, "কল ধরেই যে স্বাগত কথা বলবে:", 13f, UiKit.TEXT_MUTED)
         aiGreetingField = field(
@@ -1082,10 +1261,11 @@ class MainActivity : Activity() {
         aiLogsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         aiIncomingCard.addView(aiLogsBox)
 
-        val dncCard = card(
-            tabMore,
+        val dncCard = cardIcon(
+            tabMore, "⊘",
             "Do Not Call (ব্লক লিস্ট) ও SMS",
-            "ব্লক লিস্টের নম্বরে Bulk কিউ বা সার্ভার অটো কল যাবে না।"
+            "ব্লক লিস্টের নম্বরে Bulk কিউ বা সার্ভার অটো কল যাবে না।",
+            UiKit.DANGER_SOFT, UiKit.DANGER_TEXT
         )
         dncPasteField = field(dncCard, "ব্লক করার নম্বর (লাইন/কমা)")
         dncPasteField.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
@@ -1111,12 +1291,12 @@ class MainActivity : Activity() {
             toast("SMS টেমপ্লেট সেভ হয়েছে")
         }
 
-        val updCard = card(tabMore, "অটো আপডেট")
+        val updCard = cardIcon(tabMore, "↻", "অটো আপডেট", null, UiKit.INFO_BG, UiKit.INFO_TEXT)
         updateText = label(updCard, "বর্তমান সংস্করণ: v" + Updater.currentVersionName(this) +
             " · নতুন সংস্করণ এলে জানানো হবে।", 13f, UiKit.TEXT_SECONDARY)
         btn(updCard, "আপডেট আছে কিনা দেখুন", UiKit.BtnStyle.OUTLINE) { checkUpdate(manual = true) }
 
-        val logCard = card(tabMore, "লাইভ লগ")
+        val logCard = cardIcon(tabMore, ">_", "লাইভ লগ", null, UiKit.PRIMARY_SOFT, UiKit.BRAND)
         val consoleBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = UiKit.rounded(UiKit.CONSOLE_BG, dp(12).toFloat())
@@ -1154,10 +1334,10 @@ class MainActivity : Activity() {
                 text = labelTxt
                 textSize = 12f
                 gravity = Gravity.CENTER
-                minHeight = dp(48)
-                setPadding(dp(4), dp(6), dp(4), dp(6))
+                minHeight = dp(52)
+                setPadding(dp(4), dp(7), dp(4), dp(7))
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    setMargins(dp(2), 0, dp(2), 0)
+                    setMargins(dp(3), 0, dp(3), 0)
                 }
                 setOnClickListener { selectTab(idx) }
             }
@@ -1172,6 +1352,8 @@ class MainActivity : Activity() {
         refreshRecordings()
         refreshVoiceList()
         refreshSpeedPitchLabels()
+        refreshElevenStatus()
+        refreshElevenToneLabels()
         refreshTemplateSpinner()
         refreshCampaignSpinner()
         refreshDncStatus()
@@ -1295,17 +1477,35 @@ class MainActivity : Activity() {
             val r = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, dp(2), 0, dp(2))
+                setPadding(0, dp(4), 0, dp(4))
             }
             r.addView(TextView(this).apply {
-                this.text = if (ok) "✓ $text" else "⚠ $text"
-                textSize = 13f
+                this.text = if (ok) "✓" else "!"
+                textSize = 12f
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
                 setTextColor(if (ok) UiKit.PRIMARY_SOFT_TEXT else UiKit.WARN_TEXT)
+                background = UiKit.rounded(
+                    if (ok) UiKit.PRIMARY_SOFT else UiKit.WARN_BG,
+                    dp(12).toFloat(),
+                    if (ok) Color.TRANSPARENT else UiKit.WARN_BORDER,
+                    if (ok) 0 else dp(1)
+                )
+                layoutParams = LinearLayout.LayoutParams(dp(24), dp(24)).apply {
+                    setMargins(0, 0, dp(10), 0)
+                }
+            })
+            r.addView(TextView(this).apply {
+                this.text = text
+                textSize = 13f
+                setTextColor(if (ok) UiKit.TEXT_PRIMARY else UiKit.WARN_TEXT)
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             })
             if (!ok && fixLabel != null && onFix != null) {
                 btn(r, fixLabel, UiKit.BtnStyle.OUTLINE) { onFix() }.apply {
                     textSize = 11f
+                    minHeight = dp(38)
+                    minimumHeight = dp(38)
                     setPadding(dp(10), dp(4), dp(10), dp(4))
                 }
             }
@@ -1668,17 +1868,18 @@ class MainActivity : Activity() {
             val isSelected = rec.id == selectedId
             val durSec = VoicePlayer.durationMs(
                 VoiceSource.Rec(Recordings.file(this, rec), rec.name)) / 1000
-            val sourceBn = when (rec.source) {
-                "ai-tts" -> "AI ভয়েস"
-                "gemini-tts" -> "Gemini AI"
-                "imported" -> "ইমপোর্ট"
-                else -> "রেকর্ড"
+            val (sourceBn, badgeBg, badgeFg) = when (rec.source) {
+                "elevenlabs" -> Triple("ক্লোন AI", UiKit.CLONE_SOFT, UiKit.CLONE_TEXT)
+                "gemini-tts" -> Triple("Gemini AI", UiKit.TEAL_SOFT, UiKit.TEAL)
+                "ai-tts" -> Triple("AI ভয়েস", UiKit.INFO_BG, UiKit.INFO_TEXT)
+                "imported" -> Triple("ইমপোর্ট", UiKit.PRIMARY_SOFT, UiKit.PRIMARY_SOFT_TEXT)
+                else -> Triple("রেকর্ড", UiKit.PRIMARY_SOFT, UiKit.PRIMARY_SOFT_TEXT)
             }
             val itemBox = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 background = UiKit.rounded(
                     if (isSelected) UiKit.PRIMARY_SOFT else UiKit.SURFACE_SUBTLE,
-                    dp(12).toFloat(),
+                    dp(14).toFloat(),
                     if (isSelected) UiKit.PRIMARY else UiKit.BORDER,
                     dp(1)
                 )
@@ -1696,8 +1897,8 @@ class MainActivity : Activity() {
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             })
             titleRow.addView(UiKit.pill(this, "$sourceBn · ${durSec}s",
-                bgColor = if (isSelected) UiKit.SURFACE else UiKit.PRIMARY_SOFT,
-                textColor = UiKit.PRIMARY_SOFT_TEXT))
+                bgColor = if (isSelected) UiKit.SURFACE else badgeBg,
+                textColor = badgeFg))
             if (rec.text.isNotBlank()) {
                 label(itemBox, rec.text.take(120), 12f, UiKit.TEXT_MUTED)
             }
@@ -1712,7 +1913,7 @@ class MainActivity : Activity() {
                 if (isSelected) UiKit.BtnStyle.PRIMARY else UiKit.BtnStyle.TONAL, weight = 1f) {
                 Prefs.putString(this, Prefs.RECORDING_ID, rec.id)
                 Prefs.putString(this, Prefs.VOICE_SOURCE,
-                    if (rec.source == "ai-tts" || rec.source == "gemini-tts") "AI" else "REC")
+                    if (rec.source == "ai-tts" || rec.source == "gemini-tts" || rec.source == "elevenlabs") "AI" else "REC")
                 toast("বাছা হয়েছে: ${rec.name}")
                 refreshRecordings()
             }
@@ -1722,7 +1923,7 @@ class MainActivity : Activity() {
                     refreshRecordings()
                 }
             }
-            if ((rec.source == "ai-tts" || rec.source == "gemini-tts") && rec.text.isNotBlank()) {
+            if ((rec.source == "ai-tts" || rec.source == "gemini-tts" || rec.source == "elevenlabs") && rec.text.isNotBlank()) {
                 btn(itemBox, "✎ লেখা স্টুডিওতে আবার ব্যবহার", UiKit.BtnStyle.OUTLINE) {
                     studioText.setText(rec.text)
                     toast("লেখা স্টুডিওতে বসানো হয়েছে")
@@ -2500,14 +2701,32 @@ class MainActivity : Activity() {
         }
         val fmt = SimpleDateFormat("dd MMM, hh:mm a", Locale.getDefault())
         logs.take(10).forEach { rec ->
-            val item = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                background = UiKit.rounded(UiKit.SURFACE_SUBTLE, dp(12).toFloat(), UiKit.BORDER, dp(1))
-                setPadding(dp(12), dp(10), dp(12), dp(10))
+            val outer = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                background = UiKit.rounded(
+                    if (rec.callbackNeeded) UiKit.WARN_BG else UiKit.SURFACE_SUBTLE,
+                    dp(14).toFloat(),
+                    if (rec.callbackNeeded) UiKit.WARN_BORDER else UiKit.BORDER,
+                    dp(1)
+                )
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { setMargins(0, dp(4), 0, dp(4)) }
+                ).apply { setMargins(0, dp(5), 0, dp(5)) }
+            }
+            outer.addView(View(this).apply {
+                background = UiKit.rounded(
+                    if (rec.callbackNeeded) Color.parseColor("#D97706") else UiKit.PRIMARY,
+                    dp(2).toFloat()
+                )
+                layoutParams = LinearLayout.LayoutParams(dp(4), LinearLayout.LayoutParams.MATCH_PARENT).apply {
+                    setMargins(dp(8), dp(10), 0, dp(10))
+                }
+            })
+            val item = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                 setOnClickListener {
                     val full = rec.transcript.joinToString("\n\n") { m ->
                         val who = if (m.role == "model") "🤖 Gemini" else "📞 কলার"
@@ -2528,7 +2747,7 @@ class MainActivity : Activity() {
                 text = "$titleTxt  ·  ${rec.durationSec}সে."
                 textSize = 14f
                 typeface = Typeface.DEFAULT_BOLD
-                setTextColor(UiKit.BRAND)
+                setTextColor(UiKit.TEXT_PRIMARY)
             })
             val metaParts = ArrayList<String>()
             if (whenStr.isNotEmpty()) metaParts.add(whenStr)
@@ -2559,8 +2778,228 @@ class MainActivity : Activity() {
             btn(item, "💬 SMS ফলো-আপ পাঠান", UiKit.BtnStyle.TONAL) {
                 openSmsApp(rec.callerNumber, rec.callerName)
             }
-            aiLogsBox.addView(item)
+            outer.addView(item)
+            aiLogsBox.addView(outer)
         }
+    }
+
+    // ------------------------------------------------ ElevenLabs কাস্টম ভয়েস ক্লোন
+
+    private fun refreshElevenStatus() {
+        if (!::elevenKeyStatus.isInitialized) return
+        val hasKey = SecureStore.hasElevenKey(this)
+        val vid = Prefs.getString(this, Prefs.ELEVEN_VOICE_ID, "")
+        val vName = Prefs.getString(this, Prefs.ELEVEN_VOICE_NAME, "")
+        elevenKeyStatus.text = when {
+            !hasKey -> "অবস্থা: API key সেভ করা নেই (ঐচ্ছিক — নিজস্ব key লাগবে)"
+            vid.isBlank() -> "অবস্থা: Key সেভ ✓ · এখন ভয়েস তালিকা আনুন বা Voice ID দিন"
+            vName.isNotBlank() -> "অবস্থা: প্রস্তুত ✓ · সক্রিয় ভয়েস: $vName"
+            else -> "অবস্থা: প্রস্তুত ✓ · Voice ID সেভ করা আছে"
+        }
+        if (::elevenVoiceIdField.isInitialized && elevenVoiceIdField.text.toString().isBlank() && vid.isNotBlank()) {
+            elevenVoiceIdField.setText(vid)
+        }
+    }
+
+    private fun refreshElevenToneLabels() {
+        if (::elevenStabilityLabel.isInitialized) {
+            val st = Prefs.getInt(this, Prefs.ELEVEN_STABILITY, 50).coerceIn(0, 100)
+            elevenStabilityLabel.text = "স্থিরতা (Stability): ${st}%"
+        }
+        if (::elevenSimilarityLabel.isInitialized) {
+            val sim = Prefs.getInt(this, Prefs.ELEVEN_SIMILARITY, 78).coerceIn(0, 100)
+            elevenSimilarityLabel.text = "কণ্ঠের মিল (Similarity): ${sim}%"
+        }
+    }
+
+    private fun fetchElevenVoices() {
+        val key = SecureStore.elevenKey(this)
+        if (key.isEmpty()) {
+            toast("আগে ElevenLabs API key সেভ করুন")
+            return
+        }
+        toast("ElevenLabs ভয়েস তালিকা আনা হচ্ছে…")
+        Thread {
+            try {
+                val list = ElevenLabsClient.listVoices(key)
+                handler.post {
+                    elevenVoices = list
+                    elevenSpinnerReady = false
+                    val labels = listOf("ভয়েস বাছুন (${list.size}টি)") + list.map { it.displayLabel() }
+                    elevenVoiceSpinner.adapter = ArrayAdapter(
+                        this, android.R.layout.simple_spinner_dropdown_item, labels
+                    )
+                    val savedId = Prefs.getString(this, Prefs.ELEVEN_VOICE_ID, "")
+                    val idx = list.indexOfFirst { it.voiceId == savedId }
+                    elevenVoiceSpinner.setSelection(if (idx >= 0) idx + 1 else 0)
+                    elevenSpinnerReady = true
+                    refreshElevenStatus()
+                    toast("পাওয়া গেছে: ${list.size}টি ভয়েস (ক্লোন করা: ${list.count { it.isCloned }}টি)")
+                    AppLog.add(this, "ElevenLabs ভয়েস তালিকা: ${list.size}টি")
+                }
+            } catch (e: Exception) {
+                handler.post {
+                    toast(e.message ?: "ভয়েস তালিকা আনা যায়নি")
+                    AppLog.add(this, "ElevenLabs তালিকা ব্যর্থ: ${e.message}")
+                }
+            }
+        }.start()
+    }
+
+    private fun openVoiceCloneDialog() {
+        val key = SecureStore.elevenKey(this)
+        if (key.isEmpty()) {
+            toast("আগে ElevenLabs API key সেভ করুন")
+            return
+        }
+        val candidates = Recordings.list(this).filter {
+            it.source == "recorded" || it.source == "imported"
+        }.filter { Recordings.file(this, it).exists() }
+        if (candidates.isEmpty()) {
+            toast("আগে উপরে 'নিজের ভয়েস রেকর্ড' বা 'অডিও ইমপোর্ট' থেকে একটি পরিষ্কার ৩০–৬০ সেকেন্ডের স্যাম্পল রাখুন")
+            return
+        }
+        val wrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(12), dp(20), dp(4))
+        }
+        val nameInput = EditText(this).apply {
+            hint = "ক্লোন ভয়েসের নাম (যেমন: আমার কণ্ঠ)"
+            minHeight = dp(48)
+        }
+        wrap.addView(nameInput)
+        val fileLabel = TextView(this).apply {
+            text = "স্যাম্পল অডিও ফাইল বাছুন:"
+            textSize = 13f
+            setTextColor(UiKit.TEXT_MUTED)
+            setPadding(0, dp(10), 0, dp(4))
+        }
+        wrap.addView(fileLabel)
+        var pickedIdx = 0
+        val fileSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(
+                this@MainActivity,
+                android.R.layout.simple_spinner_dropdown_item,
+                candidates.map { "${it.name} (${it.source})" }
+            )
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                    pickedIdx = pos
+                }
+                override fun onNothingSelected(p: AdapterView<*>?) {}
+            }
+        }
+        wrap.addView(fileSpinner)
+        val consentCb = CheckBox(this).apply {
+            text = "এটি আমার নিজের কণ্ঠ অথবা সংশ্লিষ্ট ব্যক্তির স্পষ্ট অনুমতি আছে"
+            textSize = 13f
+            setTextColor(UiKit.TEXT_PRIMARY)
+            buttonTintList = android.content.res.ColorStateList.valueOf(UiKit.CLONE_ACCENT)
+            setPadding(0, dp(10), 0, dp(4))
+        }
+        wrap.addView(consentCb)
+        AlertDialog.Builder(this)
+            .setTitle("ইনস্ট্যান্ট ভয়েস ক্লোন তৈরি")
+            .setView(wrap)
+            .setPositiveButton("ক্লোন তৈরি করুন") { _, _ ->
+                if (!consentCb.isChecked) {
+                    toast("ভয়েস ক্লোন করতে আগে সম্মতি টিক চিহ্ন দিতে হবে")
+                    return@setPositiveButton
+                }
+                val voiceName = nameInput.text.toString().trim().ifBlank { "My Cloned Voice" }
+                val sampleRec = candidates.getOrNull(pickedIdx) ?: return@setPositiveButton
+                val sampleFile = Recordings.file(this, sampleRec)
+                toast("ক্লোন ভয়েস তৈরি হচ্ছে (একটু সময় লাগবে)…")
+                Thread {
+                    try {
+                        val voiceId = ElevenLabsClient.createVoiceClone(
+                            apiKey = key,
+                            voiceName = voiceName,
+                            sampleFile = sampleFile
+                        )
+                        handler.post {
+                            Prefs.putString(this, Prefs.ELEVEN_VOICE_ID, voiceId)
+                            Prefs.putString(this, Prefs.ELEVEN_VOICE_NAME, voiceName)
+                            if (::elevenVoiceIdField.isInitialized) elevenVoiceIdField.setText(voiceId)
+                            refreshElevenStatus()
+                            toast("ক্লোন ভয়েস তৈরি ✓ ($voiceName)")
+                            AppLog.add(this, "ElevenLabs ক্লোন তৈরি হয়েছে: $voiceName")
+                        }
+                    } catch (e: Exception) {
+                        handler.post {
+                            toast(e.message ?: "ক্লোন তৈরি হয়নি")
+                            AppLog.add(this, "ElevenLabs ক্লোন ব্যর্থ: ${e.message}")
+                        }
+                    }
+                }.start()
+            }
+            .setNegativeButton("বাতিল", null)
+            .show()
+    }
+
+    private fun generateElevenLabsVoice() {
+        val key = SecureStore.elevenKey(this)
+        if (key.isEmpty()) {
+            toast("আগে ElevenLabs API key সেভ করুন")
+            return
+        }
+        val voiceId = elevenVoiceIdField.text.toString().trim()
+            .ifBlank { Prefs.getString(this, Prefs.ELEVEN_VOICE_ID, "") }
+        if (voiceId.isEmpty()) {
+            toast("আগে Voice ID বসান বা ভয়েস তালিকা থেকে বাছুন")
+            return
+        }
+        val rawText = studioText.text.toString().trim()
+        if (rawText.isEmpty()) {
+            toast("উপরের স্টুডিওতে আগে বাংলা/English লেখা লিখুন")
+            return
+        }
+        val normText = if (Prefs.getBool(this, Prefs.TTS_NATURAL_NORMALIZE, true)) {
+            BanglaTtsNormalizer.normalize(Scripts.render(rawText, name = ""))
+        } else Scripts.render(rawText, name = "")
+        val modelId = Prefs.getString(this, Prefs.ELEVEN_MODEL_ID, ElevenLabsClient.MODELS[0].first)
+        val stability = Prefs.getInt(this, Prefs.ELEVEN_STABILITY, 50).coerceIn(0, 100) / 100f
+        val similarity = Prefs.getInt(this, Prefs.ELEVEN_SIMILARITY, 78).coerceIn(0, 100) / 100f
+        val id = "el_${System.currentTimeMillis()}"
+        val file = File(Recordings.dir(this), "$id.mp3")
+        toast("ক্লোন কণ্ঠে অডিও বানানো হচ্ছে…")
+        Thread {
+            try {
+                ElevenLabsClient.synthesizeToFile(
+                    apiKey = key,
+                    voiceId = voiceId,
+                    modelId = modelId,
+                    text = normText,
+                    stability = stability,
+                    similarityBoost = similarity,
+                    outFile = file
+                )
+                handler.post {
+                    val vName = Prefs.getString(this, Prefs.ELEVEN_VOICE_NAME, "ElevenLabs")
+                    val rec = Recording(
+                        id = id,
+                        name = rawText.take(40),
+                        fileName = file.name,
+                        source = "elevenlabs",
+                        createdAtMs = System.currentTimeMillis(),
+                        text = rawText,
+                        voiceName = vName
+                    )
+                    Recordings.add(this, rec)
+                    Prefs.putString(this, Prefs.RECORDING_ID, rec.id)
+                    Prefs.putString(this, Prefs.VOICE_SOURCE, "AI")
+                    AppLog.add(this, "ElevenLabs ক্লোন অডিও সেভ: ${rec.name}")
+                    toast("ক্লোন অডিও সেভ হয়েছে — কলে ব্যবহারের জন্য বাছা হয়েছে ✓")
+                    refreshRecordings()
+                }
+            } catch (e: Exception) {
+                handler.post {
+                    file.delete()
+                    toast(e.message ?: "ক্লোন অডিও বানানো যায়নি")
+                    AppLog.add(this, "ElevenLabs TTS ব্যর্থ: ${e.message}")
+                }
+            }
+        }.start()
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>,

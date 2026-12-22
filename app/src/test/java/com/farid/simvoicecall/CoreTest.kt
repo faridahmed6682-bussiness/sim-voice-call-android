@@ -359,4 +359,25 @@ class CoreTest {
         assertEquals(listOf("+8801812345678"), back.dncNumbers)
         assertTrue(SafeBackupLogic.decode("not json") == null)
     }
+
+    @Test fun backgroundCallModeLogic() {
+        // মোড বন্ধ থাকলে সবসময় ফুল-স্ক্রিন
+        assertTrue(BackgroundCallLogic.shouldLaunchFullScreen(false, true, false, false))
+        // মোড চালু + ফোন আনলক + সাধারণ কল -> শুধু নোটিফিকেশন
+        assertTrue(!BackgroundCallLogic.shouldLaunchFullScreen(true, true, false, false))
+        // মোড চালু + ফোন লক -> ফুল-স্ক্রিন
+        assertTrue(BackgroundCallLogic.shouldLaunchFullScreen(true, false, false, false))
+        // মোড চালু + আনলক + VIP ইনকামিং -> ফুল-স্ক্রিন
+        assertTrue(BackgroundCallLogic.shouldLaunchFullScreen(true, true, true, false))
+        // মোড চালু + আনলক + জরুরি কল -> ফুল-স্ক্রিন
+        assertTrue(BackgroundCallLogic.shouldLaunchFullScreen(true, true, false, true))
+        // স্ক্রিন বন্ধ + অটো আউটগোয়িং + screenOffAutoCall চালু -> আলো জ্বালাবে না (ফুল-স্ক্রিন নয়)
+        assertTrue(!BackgroundCallLogic.shouldLaunchFullScreen(false, false, false, false, true, true))
+        // স্ক্রিন বন্ধ + অটো আউটগোয়িং + screenOffAutoCall বন্ধ -> ফুল-স্ক্রিন
+        assertTrue(BackgroundCallLogic.shouldLaunchFullScreen(true, false, false, false, false, true))
+        // স্ক্রিন বন্ধ + জরুরি কল + screenOffAutoCall চালু -> সবসময় ফুল-স্ক্রিন
+        assertTrue(BackgroundCallLogic.shouldLaunchFullScreen(true, false, false, true, true, true))
+        // স্ক্রিন বন্ধ + VIP ইনকামিং + screenOffAutoCall চালু -> সবসময় ফুল-স্ক্রিন
+        assertTrue(BackgroundCallLogic.shouldLaunchFullScreen(true, false, true, false, true, false))
+    }
 }

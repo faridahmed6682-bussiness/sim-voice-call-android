@@ -46,15 +46,20 @@ class InCallActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val silentAutoCall = Prefs.getBool(this, Prefs.SCREEN_OFF_AUTO_CALL, false) &&
+            CallEngine.isSessionCall(CallEngine.currentCall)
         if (Build.VERSION.SDK_INT >= 27) {
             setShowWhenLocked(true)
-            setTurnScreenOn(true)
+            setTurnScreenOn(!silentAutoCall)
         } else {
             @Suppress("DEPRECATION")
-            window.addFlags(
+            val flags = if (silentAutoCall) {
+                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
+            } else {
                 WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
                     WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
-            )
+            }
+            window.addFlags(flags)
         }
         window.statusBarColor = UiKit.BRAND_DARK
         window.navigationBarColor = Color.parseColor("#0B301B")
@@ -344,10 +349,12 @@ class InCallActivity : Activity() {
 
         val ringing = call.state == Call.STATE_RINGING
         val activeNonBulk = call.state == Call.STATE_ACTIVE && !CallEngine.isSessionCall(call)
+        val silentAutoCall = Prefs.getBool(this, Prefs.SCREEN_OFF_AUTO_CALL, false) &&
+            CallEngine.isSessionCall(call)
         val keepAwake = ringing ||
             IncomingAiAgent.active ||
             IncomingAiAgent.phase == IncomingAiAgent.Phase.AUTO_COUNTDOWN ||
-            CallEngine.busy
+            (CallEngine.busy && !silentAutoCall)
         if (keepAwake) {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         } else {

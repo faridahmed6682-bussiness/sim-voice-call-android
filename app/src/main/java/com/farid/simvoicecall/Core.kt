@@ -1036,6 +1036,29 @@ object AutoPauseLogic {
         limit > 0 && consecutiveFails >= limit
 }
 
+// ---------------------------------------------------------------- ব্যাকগ্রাউন্ড কল মোড লজিক
+
+object BackgroundCallLogic {
+    /**
+     * জরুরি বা VIP ইনকামিং কল সবসময় পুরো স্ক্রিনে দেখাবে।
+     * screenOffAutoCallEnabled চালু থাকলে অটো আউটগোয়িং কল স্ক্রিন বন্ধ/লক থাকলেও আলো না জ্বালিয়ে নোটিফিকেশনে চলবে।
+     * bgModeEnabled চালু থাকলে ফোন আনলক অবস্থায় সাধারণ কলও স্ক্রিন দখল না করে নোটিফিকেশনে থাকবে।
+     */
+    fun shouldLaunchFullScreen(
+        bgModeEnabled: Boolean,
+        isUnlocked: Boolean,
+        isVipIncoming: Boolean,
+        isEmergency: Boolean,
+        screenOffAutoCallEnabled: Boolean = false,
+        isAutoOutgoing: Boolean = false
+    ): Boolean {
+        if (isEmergency || isVipIncoming) return true
+        if (isAutoOutgoing && screenOffAutoCallEnabled) return false
+        if (bgModeEnabled && isUnlocked) return false
+        return true
+    }
+}
+
 // ---------------------------------------------------------------- ৭ দিনের কল ইতিহাস
 
 data class DailyHistoryPoint(

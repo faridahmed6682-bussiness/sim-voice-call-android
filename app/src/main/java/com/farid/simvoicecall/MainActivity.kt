@@ -1681,6 +1681,40 @@ class MainActivity : Activity() {
         spinner(guardCard, autoPauseLabels, savedPauseIdx) { pos ->
             Prefs.putInt(this, Prefs.AUTO_PAUSE_FAIL_LIMIT, autoPauseOptions[pos])
         }
+        UiKit.divider(this, guardCard)
+        check(
+            guardCard,
+            "ব্যাকগ্রাউন্ড কল মোড (আনলক অবস্থায় স্ক্রিন দখল করবে না)",
+            Prefs.BACKGROUND_CALL_MODE,
+            false
+        )
+        label(
+            guardCard,
+            "চালু থাকলে আপনি অন্য অ্যাপ ব্যবহার করার সময় সাধারণ কল পুরো স্ক্রিনে পপ-আপ না করে নোটিফিকেশন বারেই ধরুন/কাটুন বাটনসহ থাকবে। লক অবস্থায়, VIP বা জরুরি কল (999/112) সবসময় পুরো স্ক্রিনে দেখাবে।",
+            12f, UiKit.TEXT_MUTED
+        )
+        check(
+            guardCard,
+            "স্ক্রিন বন্ধ রেখেই অটো আউটগোয়িং কল (আলো জ্বলবে না)",
+            Prefs.SCREEN_OFF_AUTO_CALL,
+            false
+        )
+        label(
+            guardCard,
+            "বাল্ক কিউ বা সার্ভার অটো কলের সময় স্ক্রিন বন্ধ থাকলেও অ্যাপ কল স্ক্রিন খুলবে না বা আলো জ্বালাবে না; শুধু CPU জাগিয়ে রেখে (PARTIAL_WAKE_LOCK) ব্যাকগ্রাউন্ডে ভয়েস শোনাবে। (ডিফল্ট ডায়ালার ও ব্যাটারি ছাড় চালু থাকা দরকার।)",
+            12f, UiKit.TEXT_MUTED
+        )
+        check(
+            guardCard,
+            "স্ক্রিন বন্ধ রেখেই অটো আউটগোয়িং কল (আলো জ্বলবে না)",
+            Prefs.SCREEN_OFF_AUTO_CALL,
+            false
+        )
+        label(
+            guardCard,
+            "বাল্ক কিউ বা সার্ভার অটো কলের সময় স্ক্রিন বন্ধ থাকলেও অ্যাপ কল স্ক্রিন খুলবে না বা আলো জ্বালাবে না; শুধু CPU জাগিয়ে রেখে (PARTIAL_WAKE_LOCK) ব্যাকগ্রাউন্ডে ভয়েস শোনাবে। (ডিফল্ট ডায়ালার ও ব্যাটারি ছাড় চালু থাকা দরকার।)",
+            12f, UiKit.TEXT_MUTED
+        )
 
         val backupCard = cardVecIcon(
             safetyBody, R.drawable.ic_backup,

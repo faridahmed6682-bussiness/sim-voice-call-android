@@ -1,25 +1,69 @@
 package com.farid.simvoicecall
 
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Person
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
-import android.graphics.drawable.Icon
+import android.content.IntentFilter
 import android.os.Build
+import android.os.PowerManager
 import android.telecom.Call
 import android.telecom.InCallService
 
 /**
- * ডিফল্ট ডায়ালারের কল সার্ভিস। ইনকামিং + চলমান — দুই ধরনের কলেরই UI দেখানো
- * বাধ্যতামূলক; না হলে ফোনে কল ধরার উপায় থাকবে না।
+ * ডিফল্ট ডায়ালারের কল সার্ভিস। ইনকামিং + চলমান — দুই ধরনের কলেরই UI ও নোটিফিকেশন পরিচালনা করে।
+ * ব্যাকগ্রাউন্ড কল মোড চালু থাকলে ফোন আনলক অবস্থায় স্ক্রিন দখল না করে নোটিফিকেশন বার থেকেই কল নিয়ন্ত্রণ করা যায়।
  */
 class SimInCallService : InCallService() {
 
     /** API 34+ অডিও এন্ডপয়েন্টের তালিকা (স্পিকার বাছতে লাগে)। */
     @Volatile var availableEndpoints: List<android.telecom.CallEndpoint> = emptyList()
         private set
+
+    private val actionReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val call = CallEngine.currentCall ?: return
+            when (intent?.action) {
+                ACTION_ANSWER -> {
+                    try {
+                        call.answer(android.telecom.VideoProfile.STATE_AUDIO_ONLY)
+                    } catch (_: Exception) {}
+                }
+                ACTION_HANGUP -> {
+                    try {
+                        if (call.state == Call.STATE_RINGING) {
+                            call.reject(false, null)
+                        } else {
+                            call.disconnect()
+                        }
+                    } catch (_: Exception) {}
+                }
+            }
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        val filter = IntentFilter().apply {
+            addAction(ACTION_ANSWER)
+            addAction(ACTION_HANGUP)
+        }
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(actionReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(actionReceiver, filter)
+        }
+    }
+
+    override fun onDestroy() {
+        try { unregisterReceiver(actionReceiver) } catch (_: Exception) {}
+        super.onDestroy()
+    }
 
     override fun onAvailableCallEndpointsChanged(
         availableEndpoints: MutableList<android.telecom.CallEndpoint>
@@ -42,6 +86,14 @@ class SimInCallService : InCallService() {
         if (CallEngine.currentCall == null) CallEngine.inCallService = null
     }
 
+    private fun actionPendingIntent(action: String, reqCode: Int): PendingIntent {
+        val i = Intent(action).setPackage(packageName)
+        return PendingIntent.getBroadcast(
+            this, reqCode, i,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
     private fun showInCallUi(call: Call) {
         val number = call.details?.handle?.schemeSpecificPart ?: "অজানা নম্বর"
         val ringing = call.state == Call.STATE_RINGING
@@ -52,8 +104,29 @@ class SimInCallService : InCallService() {
             this, 0, intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        // পুরো স্ক্রিনের UI সরাসরি খোলার চেষ্টা (ডিফল্ট ডায়ালার হিসেবে অনুমতি থাকে)
-        try { startActivity(intent) } catch (e: Exception) {}
+        val answerPending = actionPendingIntent(ACTION_ANSWER, 1)
+        val hangupPending = actionPendingIntent(ACTION_HANGUP, 2)
+
+        val bgMode = Prefs.getBool(this, Prefs.BACKGROUND_CALL_MODE, false)
+        val screenOffAuto = Prefs.getBool(this, Prefs.SCREEN_OFF_AUTO_CALL, false)
+        val isAutoOutgoing = !ringing && CallEngine.isSessionCall(call)
+        val pm = getSystemService(PowerManager::class.java)
+        val km = getSystemService(KeyguardManager::class.java)
+        val isUnlocked = (pm?.isInteractive == true) && (km?.isKeyguardLocked == false)
+        val isVipIncoming = ringing && VipBypassLogic.isVip(number, VipStore.load(this))
+        val isEmergency = CallEngine.isEmergency(number)
+        val launchFullScreen = BackgroundCallLogic.shouldLaunchFullScreen(
+            bgModeEnabled = bgMode,
+            isUnlocked = isUnlocked,
+            isVipIncoming = isVipIncoming,
+            isEmergency = isEmergency,
+            screenOffAutoCallEnabled = screenOffAuto,
+            isAutoOutgoing = isAutoOutgoing
+        )
+
+        if (launchFullScreen) {
+            try { startActivity(intent) } catch (_: Exception) {}
+        }
 
         val nm = getSystemService(NotificationManager::class.java) ?: return
         nm.createNotificationChannel(
@@ -62,24 +135,40 @@ class SimInCallService : InCallService() {
         val person = Person.Builder().setName(number).setImportant(true).build()
         val builder = Notification.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.sym_call_outgoing)
-            .setContentTitle(if (ringing) "ইনকামিং কল" else "কল চলছে")
+            .setContentTitle(
+                when {
+                    ringing && !launchFullScreen -> "ইনকামিং কল (ব্যাকগ্রাউন্ড)"
+                    ringing -> "ইনকামিং কল"
+                    isAutoOutgoing && !isUnlocked && !launchFullScreen -> "অটো কল চলছে (স্ক্রিন বন্ধ)"
+                    isAutoOutgoing && !launchFullScreen -> "অটো কল চলছে (ব্যাকগ্রাউন্ড)"
+                    !launchFullScreen -> "কল চলছে (ব্যাকগ্রাউন্ড)"
+                    else -> "কল চলছে"
+                }
+            )
             .setContentText(number)
             .setCategory(Notification.CATEGORY_CALL)
             .setOngoing(true)
             .setContentIntent(pending)
         if (Build.VERSION.SDK_INT >= 31) {
             val style = if (ringing) {
-                Notification.CallStyle.forIncomingCall(person, pending, pending)
+                Notification.CallStyle.forIncomingCall(person, hangupPending, answerPending)
             } else {
-                Notification.CallStyle.forOngoingCall(person, pending)
+                Notification.CallStyle.forOngoingCall(person, hangupPending)
             }
             builder.setStyle(style)
+        } else {
+            if (ringing) {
+                builder.addAction(Notification.Action.Builder(null, "ধরুন", answerPending).build())
+            }
+            builder.addAction(
+                Notification.Action.Builder(null, if (ringing) "কাটুন" else "শেষ করুন", hangupPending).build()
+            )
         }
-        if (ringing) {
+        if (ringing && launchFullScreen) {
             val canFullScreen = Build.VERSION.SDK_INT < 34 || nm.canUseFullScreenIntent()
             if (canFullScreen) builder.setFullScreenIntent(pending, true)
         }
-        try { nm.notify(NOTIF_ID, builder.build()) } catch (e: Exception) {}
+        try { nm.notify(NOTIF_ID, builder.build()) } catch (_: Exception) {}
     }
 
     /** লক স্ক্রিন ও নোটিফিকেশনে Gemini AI কলের লাইভ অবস্থা দেখায়। */
@@ -92,6 +181,7 @@ class SimInCallService : InCallService() {
             this, 0, intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        val hangupPending = actionPendingIntent(ACTION_HANGUP, 2)
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL, "কল", NotificationManager.IMPORTANCE_HIGH)
         )
@@ -104,13 +194,17 @@ class SimInCallService : InCallService() {
             .setOngoing(true)
             .setContentIntent(pending)
         if (Build.VERSION.SDK_INT >= 31) {
-            builder.setStyle(Notification.CallStyle.forOngoingCall(person, pending))
+            builder.setStyle(Notification.CallStyle.forOngoingCall(person, hangupPending))
+        } else {
+            builder.addAction(Notification.Action.Builder(null, "শেষ করুন", hangupPending).build())
         }
-        try { nm.notify(NOTIF_ID, builder.build()) } catch (e: Exception) {}
+        try { nm.notify(NOTIF_ID, builder.build()) } catch (_: Exception) {}
     }
 
     companion object {
         private const val CHANNEL = "calls"
         private const val NOTIF_ID = 2001
+        private const val ACTION_ANSWER = "com.farid.simvoicecall.ACTION_CALL_ANSWER"
+        private const val ACTION_HANGUP = "com.farid.simvoicecall.ACTION_CALL_HANGUP"
     }
 }

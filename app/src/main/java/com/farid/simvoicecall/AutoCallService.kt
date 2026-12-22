@@ -474,7 +474,9 @@ class AutoCallService : Service() {
     }
 
     private fun acquireWakeLockIfWanted() {
-        if (!Prefs.getBool(this, Prefs.WAKE_LOCK, false)) return
+        val wanted = Prefs.getBool(this, Prefs.WAKE_LOCK, false) ||
+            Prefs.getBool(this, Prefs.SCREEN_OFF_AUTO_CALL, false)
+        if (!wanted) return
         try {
             val pm = getSystemService(PowerManager::class.java)
             wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "simvoicecall:queue")

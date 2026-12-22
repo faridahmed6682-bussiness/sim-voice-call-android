@@ -120,6 +120,14 @@ class AutoCallService : Service() {
         if (stopped || !ServiceState.running) return
         if (ServiceState.paused) { updateNotification(); return }
         if (CallEngine.busy) return
+        val limit = Prefs.getInt(this, Prefs.DAILY_CALL_LIMIT, 0)
+        val snap = DailyStats.snapshot(this)
+        if (CallPacing.isDailyLimitReached(snap.calls, limit)) {
+            FollowUpScheduler.notify(this, "দৈনিক কল সীমা পূর্ণ",
+                "আজকে ${snap.calls}টি কল হয়েছে (সীমা $limit)। কিউ থামানো হয়েছে।")
+            finishQueue("দৈনিক কল সীমা ($limit) পূর্ণ হওয়ায় কিউ থামানো হয়েছে")
+            return
+        }
         if (Prefs.getBool(this, Prefs.CALLING_HOURS_GUARD, false) &&
             !FollowUp.isCallingHour(System.currentTimeMillis())) {
             AppLog.add(this, "কলিং-আওয়ার গার্ড: এখন রাত, সকাল ৯টার পর কল হবে। ৫ মিনিট পর আবার দেখছি")
@@ -131,13 +139,33 @@ class AutoCallService : Service() {
     }
 
     private fun delayThenNext() {
-        val delay = Prefs.getInt(this, Prefs.DELAY_SEC, 10).coerceIn(3, 300)
-        updateNotification()
+        val delay = CallPacing.pickDelaySec(
+            baseSec = Prefs.getInt(this, Prefs.DELAY_SEC, 10),
+            randomEnabled = Prefs.getBool(this, Prefs.RANDOM_DELAY_ENABLED, false),
+            minSec = Prefs.getInt(this, Prefs.RANDOM_DELAY_MIN, 15),
+            maxSec = Prefs.getInt(this, Prefs.RANDOM_DELAY_MAX, 40)
+        )
+        updateNotification("পরের কল ${delay} সেকেন্ড পর")
         handler.postDelayed({ nextStep() }, delay * 1000L)
     }
 
     private fun voiceFor(name: String, phone: String, order: ServerOrder?): VoiceSource? {
         val source = Prefs.getString(this, Prefs.VOICE_SOURCE, "TTS")
+        if (source == "HYBRID") {
+            val rec = Recordings.selected(this)
+            if (rec != null) {
+                val greetTpl = Prefs.getString(this, Prefs.HYBRID_GREETING, "{greeting} {name}।")
+                val greeting = Scripts.render(
+                    greetTpl,
+                    name = order?.customerName ?: name,
+                    number = order?.phone ?: phone,
+                    product = order?.product ?: "",
+                    total = order?.total
+                )
+                return VoiceSource.Hybrid(greeting, Recordings.file(this, rec), rec.name)
+            }
+            AppLog.add(this, "হাইব্রিডের জন্য রেকর্ডিং বাছা নেই, লাইভ TTS দিয়ে চলছে")
+        }
         if (source == "REC" || source == "AI") {
             val rec = Recordings.selected(this)
             if (rec != null) return VoiceSource.Rec(Recordings.file(this, rec), rec.name)
@@ -176,6 +204,16 @@ class AutoCallService : Service() {
             return
         }
         val isFollowUp = entry === dueFollowUp
+        if (DncStore.contains(this, entry.phone)) {
+            entry.status = EntryStatus.FAILED
+            entry.followUpAtMs = 0
+            entry.note = "DNC ব্লক লিস্টে আছে — কল বাদ"
+            entry.updatedAtMs = now
+            QueueStore.save(this)
+            AppLog.add(this, "DNC ব্লক লিস্টের কারণে কল বাদ: ${entry.phone}")
+            handler.postDelayed({ nextStep() }, 300)
+            return
+        }
         if (isFollowUp) {
             entry.followUpRoundsDone++
             entry.followUpAtMs = 0
@@ -244,6 +282,9 @@ class AutoCallService : Service() {
                 entry.attempts = (entry.attempts - 1).coerceAtLeast(0)
             }
         }
+        if (result != CallResult.CANCELLED) {
+            DailyStats.record(this, answered = result == CallResult.ANSWERED, durationSec = outcome.durationSec)
+        }
         QueueStore.save(this)
         FollowUpScheduler.scheduleNext(this)
         if (result == CallResult.CANCELLED) {
@@ -291,7 +332,8 @@ class AutoCallService : Service() {
                 val noResponse = ServerClient.fetchOrders(base, apiKey, "no_response")
                 val called = Prefs.calledOrderIds(this)
                 val candidate = (pending + noResponse).firstOrNull {
-                    it.id !in called && it.attempts < 3 && BdPhone.isValid(it.phone)
+                    it.id !in called && it.attempts < 3 && BdPhone.isValid(it.phone) &&
+                        !DncStore.contains(this, it.phone)
                 }
                 handler.post {
                     if (stopped || !ServiceState.running || ServiceState.paused) return@post
@@ -335,6 +377,9 @@ class AutoCallService : Service() {
                     val note = outcome.note
                     // অটো-কনফার্ম নয় — শুধু লোকাল লগ; কনফার্ম ম্যানুয়াল বাটনে
                     val answered = result == CallResult.ANSWERED
+                    if (result != CallResult.CANCELLED) {
+                        DailyStats.record(this, answered = answered, durationSec = outcome.durationSec)
+                    }
                     Prefs.putBool(this, Prefs.LAST_ORDER_ANSWERED, answered)
                     AppLog.add(this, "অর্ডার #${order.id} কল শেষ: $result ($note)" +
                         if (answered) " — কনফার্ম করতে চাইলে অ্যাপে 'ম্যানুয়াল কনফার্ম' বাটন চাপুন"

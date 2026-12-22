@@ -65,10 +65,22 @@ object Scripts {
         return banglaDigits(v)
     }
 
-    /** {name} {number} {product} {total} বসায়; নাম না থাকলে বাড়তি ফাঁকা জায়গা পরিষ্কার করে। */
+    fun greetingForHour(hour: Int): String = when (hour) {
+        in 5..11 -> "শুভ সকাল"
+        in 12..15 -> "শুভ দুপুর"
+        in 16..18 -> "শুভ বিকাল"
+        in 19..21 -> "শুভ সন্ধ্যা"
+        else -> "আসসালামু আলাইকুম"
+    }
+
+    /** {name} {number} {product} {total} {greeting} বসায়; নাম না থাকলে বাড়তি ফাঁকা জায়গা পরিষ্কার করে। */
     fun render(template: String, name: String = "", number: String = "",
-               product: String = "", total: Double? = null): String {
+               product: String = "", total: Double? = null, hour: Int? = null): String {
+        val greet = if (template.contains("{greeting}")) {
+            greetingForHour(hour ?: java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY))
+        } else ""
         var out = template
+            .replace("{greeting}", greet)
             .replace("{name}", name.trim())
             .replace("{number}", banglaDigits(number.trim()))
             .replace("{product}", product.trim())
@@ -551,3 +563,162 @@ object UpdaterLogic {
         )
     }
 }
+
+// ---------------------------------------------------------------- লাইভ বাংলা TTS স্বাভাবিকীকরণ
+
+object BanglaTtsNormalizer {
+    private val WORD_RULES: List<Pair<Regex, String>> = listOf(
+        Regex("\\bCOD\\b", RegexOption.IGNORE_CASE) to "ক্যাশ অন ডেলিভারি",
+        Regex("\\bBDT\\b", RegexOption.IGNORE_CASE) to "টাকা",
+        Regex("\\bTk\\.?\\b", RegexOption.IGNORE_CASE) to "টাকা",
+        Regex("\\bOTP\\b", RegexOption.IGNORE_CASE) to "ও টি পি",
+        Regex("\\bSMS\\b", RegexOption.IGNORE_CASE) to "এস এম এস",
+        Regex("\\bID\\b", RegexOption.IGNORE_CASE) to "আই ডি",
+        Regex("\\bOK\\b", RegexOption.IGNORE_CASE) to "ওকে",
+        Regex("\\bbKash\\b", RegexOption.IGNORE_CASE) to "বিকাশ",
+        Regex("\\bNagad\\b", RegexOption.IGNORE_CASE) to "নগদ",
+        Regex("\\bRocket\\b", RegexOption.IGNORE_CASE) to "রকেট",
+        Regex("\\bDelivery\\b", RegexOption.IGNORE_CASE) to "ডেলিভারি",
+        Regex("\\bConfirm\\b", RegexOption.IGNORE_CASE) to "কনফার্ম",
+        Regex("\\bOrder\\b", RegexOption.IGNORE_CASE) to "অর্ডার",
+        Regex("\\bCancel\\b", RegexOption.IGNORE_CASE) to "বাতিল",
+        Regex("\\bStore\\b", RegexOption.IGNORE_CASE) to "স্টোর",
+        Regex("\\bCourier\\b", RegexOption.IGNORE_CASE) to "কুরিয়ার",
+        Regex("\\bParcel\\b", RegexOption.IGNORE_CASE) to "পার্সেল",
+        Regex("(\\d[\\d.,]*)\\s*(?:kg|কেজি)\\b", RegexOption.IGNORE_CASE) to "$1 কেজি",
+        Regex("(\\d[\\d.,]*)\\s*(?:gm|gram|g)\\b", RegexOption.IGNORE_CASE) to "$1 গ্রাম",
+        Regex("(\\d[\\d.,]*)\\s*(?:pcs|pc)\\b", RegexOption.IGNORE_CASE) to "$1 পিস",
+        Regex("(\\d[\\d.,]*)\\s*(?:ml)\\b", RegexOption.IGNORE_CASE) to "$1 মিলি",
+        Regex("(\\d[\\d.,]*)\\s*(?:ltr|l)\\b", RegexOption.IGNORE_CASE) to "$1 লিটার"
+    )
+
+    private val CURRENCY_PREFIX = Regex("৳\\s*([\\d০-৯]+(?:[.,][\\d০-৯]+)?)")
+    private val CURRENCY_SUFFIX = Regex("([\\d০-৯]+(?:[.,][\\d০-৯]+)?)\\s*৳")
+    private val MULTI_SPACE = Regex(" +")
+
+    /**
+     * TTS-এ পাঠানোর আগে সাধারণ ই-কমার্স সংক্ষিপ্ত রূপ ও মুদ্রা/একক বাংলা উচ্চারণে রূপান্তর করে।
+     */
+    fun normalize(raw: String): String {
+        if (raw.isBlank()) return raw
+        var text = raw.trim()
+        text = CURRENCY_PREFIX.replace(text) { "${it.groupValues[1]} টাকা" }
+        text = CURRENCY_SUFFIX.replace(text) { "${it.groupValues[1]} টাকা" }
+        for ((regex, replacement) in WORD_RULES) {
+            text = regex.replace(text, replacement)
+        }
+        text = text.replace("৳", " টাকা ")
+        text = text.replace("&", " এবং ")
+        text = MULTI_SPACE.replace(text, " ").replace(" ।", "।").replace(" ,", ",").trim()
+        return text
+    }
+
+    /**
+     * স্বাভাবিক বিরতির জন্য লেখা বাক্যে ভাগ করে (দাঁড়ি, প্রশ্নবোধক, বিস্ময়চিহ্ন, নতুন লাইন)।
+     */
+    fun splitSentences(raw: String): List<String> {
+        val clean = raw.trim()
+        if (clean.isEmpty()) return emptyList()
+        val parts = ArrayList<String>()
+        val current = StringBuilder()
+        for (c in clean) {
+            if (c == '\n' || c == '\r') {
+                val s = current.toString().trim()
+                if (s.isNotEmpty()) parts.add(s)
+                current.setLength(0)
+                continue
+            }
+            current.append(c)
+            if (c == '।' || c == '!' || c == '?') {
+                val s = current.toString().trim()
+                if (s.isNotEmpty()) parts.add(s)
+                current.setLength(0)
+            }
+        }
+        val tail = current.toString().trim()
+        if (tail.isNotEmpty()) parts.add(tail)
+        return parts
+    }
+}
+
+// ---------------------------------------------------------------- কল লিমিট ও র‍্যান্ডম বিরতি
+
+object CallPacing {
+    /**
+     * randomEnabled হলে [minSec, maxSec] সীমার মধ্যে বিরতি বাছে; নইলে baseSec।
+     */
+    fun pickDelaySec(
+        baseSec: Int,
+        randomEnabled: Boolean,
+        minSec: Int,
+        maxSec: Int,
+        randomValue01: Double = Math.random()
+    ): Int {
+        if (!randomEnabled) return baseSec.coerceIn(3, 300)
+        val lo = minSec.coerceIn(3, 300)
+        val hi = maxOf(lo, maxSec.coerceIn(3, 300))
+        if (lo == hi) return lo
+        val r = randomValue01.coerceIn(0.0, 0.999999)
+        return lo + ((hi - lo + 1) * r).toInt().coerceAtMost(hi - lo)
+    }
+
+    /** dailyLimit <= 0 হলে সীমাহীন। */
+    fun isDailyLimitReached(callsToday: Int, dailyLimit: Int): Boolean =
+        dailyLimit > 0 && callsToday >= dailyLimit
+}
+
+// ---------------------------------------------------------------- স্ক্রিপ্ট টেমপ্লেট
+
+data class ScriptTemplate(
+    val id: String,
+    val title: String,
+    val body: String,
+    val builtIn: Boolean = false
+)
+
+object BuiltInTemplates {
+    val ALL: List<ScriptTemplate> = listOf(
+        ScriptTemplate(
+            id = "preset_order_confirm",
+            title = "অর্ডার কনফার্ম",
+            body = Scripts.DEFAULT_TEMPLATE,
+            builtIn = true
+        ),
+        ScriptTemplate(
+            id = "preset_parcel_reminder",
+            title = "পার্সেল রিমাইন্ডার",
+            body = "{greeting} {name}। মুনসি স্টোর থেকে বলছি। আপনার পার্সেলটি ডেলিভারির জন্য প্রস্তুত আছে। " +
+                "অনুগ্রহ করে ফোন চালু রাখুন এবং ক্যাশ অন ডেলিভারিতে পণ্যটি গ্রহণ করুন। কোনো সমস্যা হলে এই নম্বরে কল করুন। ধন্যবাদ।",
+            builtIn = true
+        ),
+        ScriptTemplate(
+            id = "preset_payment_reminder",
+            title = "পেমেন্ট রিমাইন্ডার",
+            body = "আসসালামু আলাইকুম {name}। মুনসি স্টোর থেকে বলছি। আপনার বকেয়া পেমেন্টটি মনে করিয়ে দিতে কল করেছি। " +
+                "সুবিধামতো বিকাশ বা নগদে পরিশোধ করে আমাদের জানাবেন। আগে পরিশোধ করে থাকলে এই মেসেজটি উপেক্ষা করুন। ধন্যবাদ।",
+            builtIn = true
+        ),
+        ScriptTemplate(
+            id = "preset_missed_followup",
+            title = "মিসড কল ফলো-আপ",
+            body = "আসসালামু আলাইকুম {name}। এর আগে আপনার সাথে ফোনে কথা হয়নি। মুনসি স্টোর থেকে আপনার অর্ডার সম্পর্কে " +
+                "জানাতে আবার কল করেছি। অনুগ্রহ করে সুবিধামতো সময়ে এই নম্বরে কল-ব্যাক করবেন। ধন্যবাদ।",
+            builtIn = true
+        )
+    )
+}
+
+// ---------------------------------------------------------------- Do Not Call (ব্লক লিস্ট)
+
+object DncLogic {
+    fun filterOut(entries: List<QueueEntry>, blockedE164: Set<String>): Pair<List<QueueEntry>, Int> {
+        if (blockedE164.isEmpty()) return entries to 0
+        val kept = ArrayList<QueueEntry>(entries.size)
+        var skipped = 0
+        for (e in entries) {
+            if (e.phone in blockedE164) skipped++ else kept.add(e)
+        }
+        return kept to skipped
+    }
+}
+

@@ -187,4 +187,44 @@ class CoreTest {
         cal.set(2026, 11, 23, 23, 0, 0)
         assertEquals(cal.timeInMillis, FollowUp.applyCallingHours(cal.timeInMillis, guardOn = false))
     }
+
+    @Test fun banglaTtsNormalizer() {
+        val norm = BanglaTtsNormalizer.normalize("COD ৳1250 বা 500 Tk, ওজন 2kg, 3pcs, bKash")
+        assertTrue(norm.contains("ক্যাশ অন ডেলিভারি"))
+        assertTrue(norm.contains("1250 টাকা"))
+        assertTrue(norm.contains("500 টাকা"))
+        assertTrue(norm.contains("2 কেজি"))
+        assertTrue(norm.contains("3 পিস"))
+        assertTrue(norm.contains("বিকাশ"))
+    }
+
+    @Test fun sentenceSplitAndGreeting() {
+        val parts = BanglaTtsNormalizer.splitSentences("আসসালামু আলাইকুম। কেমন আছেন? ধন্যবাদ!")
+        assertEquals(3, parts.size)
+        assertEquals("আসসালামু আলাইকুম।", parts[0])
+        assertEquals("শুভ সকাল", Scripts.greetingForHour(9))
+        assertEquals("শুভ দুপুর", Scripts.greetingForHour(13))
+        assertEquals("শুভ বিকাল", Scripts.greetingForHour(17))
+        assertEquals("শুভ সন্ধ্যা", Scripts.greetingForHour(20))
+        val rendered = Scripts.render("{greeting} {name}।", name = "করিম", hour = 9)
+        assertEquals("শুভ সকাল করিম।", rendered)
+    }
+
+    @Test fun callPacingAndDnc() {
+        assertEquals(10, CallPacing.pickDelaySec(10, randomEnabled = false, minSec = 15, maxSec = 40))
+        assertEquals(15, CallPacing.pickDelaySec(10, randomEnabled = true, minSec = 15, maxSec = 40, randomValue01 = 0.0))
+        assertEquals(40, CallPacing.pickDelaySec(10, randomEnabled = true, minSec = 15, maxSec = 40, randomValue01 = 0.999))
+        assertTrue(!CallPacing.isDailyLimitReached(5, 0))
+        assertTrue(!CallPacing.isDailyLimitReached(9, 10))
+        assertTrue(CallPacing.isDailyLimitReached(10, 10))
+
+        val entries = listOf(
+            QueueEntry("ক", "+8801712345678"),
+            QueueEntry("খ", "+8801812345678")
+        )
+        val (kept, skipped) = DncLogic.filterOut(entries, setOf("+8801712345678"))
+        assertEquals(1, kept.size)
+        assertEquals("+8801812345678", kept[0].phone)
+        assertEquals(1, skipped)
+    }
 }

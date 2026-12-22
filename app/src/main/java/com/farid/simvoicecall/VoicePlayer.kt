@@ -16,6 +16,7 @@ import java.util.Locale
 sealed class VoiceSource {
     data class Tts(val text: String) : VoiceSource()
     data class Rec(val file: File, val label: String) : VoiceSource()
+    data class Hybrid(val greetingTts: String, val file: File, val label: String) : VoiceSource()
 }
 
 /**
@@ -36,6 +37,7 @@ object VoicePlayer {
     private var onDone: (() -> Unit)? = null
     private var onError: ((String) -> Unit)? = null
     private var currentSource: VoiceSource? = null
+    private var pendingHybridFile: File? = null
     private var boostOn = false
     @Volatile var playing = false
         private set
@@ -60,10 +62,26 @@ object VoicePlayer {
             override fun onStart(utteranceId: String?) {}
             override fun onDone(utteranceId: String?) {
                 handler.post {
-                    if (utteranceId?.startsWith("synth_") == true) {
-                        val cb = synthCallback; synthCallback = null
-                        cb?.invoke(true, "AI ভয়েস সেভ হয়েছে")
-                    } else nextRepeat()
+                    when {
+                        utteranceId?.startsWith("synth_") == true -> {
+                            val cb = synthCallback; synthCallback = null
+                            cb?.invoke(true, "AI ভয়েস সেভ হয়েছে")
+                        }
+                        utteranceId?.startsWith("simvc_hybrid_") == true -> {
+                            val f = pendingHybridFile
+                            pendingHybridFile = null
+                            if (playing && f != null && f.exists()) {
+                                handler.postDelayed({ if (playing) playFileOnce(f) }, 300)
+                            } else if (playing) {
+                                nextRepeat()
+                            }
+                        }
+                        utteranceId?.startsWith("simvc_part_") == true ||
+                            utteranceId?.startsWith("simvc_pause_") == true -> {
+                            // পরের বাক্য বা বিরতি কিউতে আছে — অপেক্ষা করি
+                        }
+                        else -> nextRepeat()
+                    }
                 }
             }
             @Deprecated("deprecated")
@@ -72,6 +90,11 @@ object VoicePlayer {
                     if (utteranceId?.startsWith("synth_") == true) {
                         val cb = synthCallback; synthCallback = null
                         cb?.invoke(false, "AI ভয়েস বানাতে সমস্যা হয়েছে")
+                    } else if (utteranceId?.startsWith("simvc_hybrid_") == true) {
+                        val f = pendingHybridFile
+                        pendingHybridFile = null
+                        if (playing && f != null && f.exists()) playFileOnce(f)
+                        else fail("হাইব্রিড ভয়েস বাজাতে সমস্যা হয়েছে")
                     } else fail("TTS বাজাতে সমস্যা হয়েছে")
                 }
             }
@@ -80,6 +103,11 @@ object VoicePlayer {
                     if (utteranceId?.startsWith("synth_") == true) {
                         val cb = synthCallback; synthCallback = null
                         cb?.invoke(false, "AI ভয়েস বানাতে সমস্যা হয়েছে (কোড $errorCode)")
+                    } else if (utteranceId?.startsWith("simvc_hybrid_") == true) {
+                        val f = pendingHybridFile
+                        pendingHybridFile = null
+                        if (playing && f != null && f.exists()) playFileOnce(f)
+                        else fail("হাইব্রিড ভয়েস বাজাতে সমস্যা হয়েছে (কোড $errorCode)")
                     } else fail("TTS বাজাতে সমস্যা হয়েছে (কোড $errorCode)")
                 }
             }
@@ -163,10 +191,13 @@ object VoicePlayer {
             } else {
                 applyVoiceSettings(ctx)
                 synthCallback = done
+                val spoken = if (Prefs.getBool(ctx, Prefs.TTS_NATURAL_NORMALIZE, true)) {
+                    BanglaTtsNormalizer.normalize(text)
+                } else text
                 val params = Bundle().apply {
                     putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
                 }
-                val r = t.synthesizeToFile(text, params, outFile, "synth_${System.nanoTime()}")
+                val r = t.synthesizeToFile(spoken, params, outFile, "synth_${System.nanoTime()}")
                 if (r == TextToSpeech.ERROR) {
                     synthCallback = null
                     done(false, "AI ভয়েস বানানো শুরু করা যায়নি")
@@ -188,6 +219,10 @@ object VoicePlayer {
             r.release()
             d.coerceAtMost(60_000L)
         } catch (e: Exception) { 15_000L }
+        is VoiceSource.Hybrid -> {
+            val greetMs = (source.greetingTts.length * 90L).coerceIn(1_500, 12_000)
+            (greetMs + durationMs(VoiceSource.Rec(source.file, source.label))).coerceAtMost(60_000L)
+        }
     }
 
     /** Preview: কল চললে বাজবে না, কল ভয়েসকে মারবে না। */
@@ -228,33 +263,97 @@ object VoicePlayer {
             is VoiceSource.Tts -> {
                 if (tts == null) {
                     initTts(ctx) { ok ->
-                        if (ok) speakOnce(source.text)
+                        if (ok) speakOnce(source.text, isHybridGreeting = false)
                         else fail("ফোনে বাংলা TTS ভয়েস পাওয়া যায়নি। সেটিংস → ভাষা → টেক্সট-টু-স্পিচে বাংলা নামান, অথবা রেকর্ড করা ভয়েস ব্যবহার করুন।")
                     }
                 } else if (!ttsReady || !banglaOk) {
                     // init শেষ হওয়ার আগেই কল ধরতে পারে — একটু অপেক্ষা করে আবার দেখি
                     handler.postDelayed({
-                        if (isBanglaReady()) speakOnce(source.text)
+                        if (isBanglaReady()) speakOnce(source.text, isHybridGreeting = false)
                         else fail("বাংলা TTS তৈরি নয়। অ্যাপ খুলে 'ভয়েস টেস্ট' বাটনে আগে শুনে নিন।")
                     }, 1500)
-                } else speakOnce(source.text)
+                } else speakOnce(source.text, isHybridGreeting = false)
             }
             is VoiceSource.Rec -> playFileOnce(source.file)
+            is VoiceSource.Hybrid -> startHybridOnce(ctx, source)
         }
     }
 
-    private fun speakOnce(text: String) {
+    private fun startHybridOnce(ctx: Context, source: VoiceSource.Hybrid) {
+        if (source.greetingTts.isBlank()) {
+            playFileOnce(source.file)
+            return
+        }
+        if (tts == null) {
+            initTts(ctx) { ok ->
+                if (!playing) return@initTts
+                if (ok) {
+                    pendingHybridFile = source.file
+                    speakOnce(source.greetingTts, isHybridGreeting = true)
+                } else {
+                    playFileOnce(source.file)
+                }
+            }
+        } else if (isBanglaReady()) {
+            pendingHybridFile = source.file
+            speakOnce(source.greetingTts, isHybridGreeting = true)
+        } else {
+            playFileOnce(source.file)
+        }
+    }
+
+    private fun speakOnce(rawText: String, isHybridGreeting: Boolean) {
         val t = tts ?: return fail("TTS চালু হয়নি")
-        lastCtx?.let { applyVoiceSettings(it) } ?: setBangla()
+        val ctx = lastCtx
+        ctx?.let { applyVoiceSettings(it) } ?: setBangla()
         t.setAudioAttributes(
             AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_MEDIA)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                 .build()
         )
+        val useNormalize = ctx?.let { Prefs.getBool(it, Prefs.TTS_NATURAL_NORMALIZE, true) } ?: true
+        val normalized = if (useNormalize) BanglaTtsNormalizer.normalize(rawText) else rawText
+        val usePause = !isHybridGreeting &&
+            (ctx?.let { Prefs.getBool(it, Prefs.TTS_SENTENCE_PAUSE, true) } ?: true)
+        val pauseMs = (ctx?.let { Prefs.getInt(it, Prefs.TTS_PAUSE_MS, 350) } ?: 350)
+            .toLong().coerceIn(150L, 1200L)
         val params = Bundle().apply { putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f) }
-        val r = t.speak(text, TextToSpeech.QUEUE_FLUSH, params, "simvc_${System.nanoTime()}")
-        if (r == TextToSpeech.ERROR) fail("TTS বাজানো শুরু করা যায়নি")
+
+        if (usePause) {
+            val parts = BanglaTtsNormalizer.splitSentences(normalized)
+            if (parts.size > 1) {
+                val baseId = System.nanoTime()
+                var startedAny = false
+                for (i in parts.indices) {
+                    val isLast = i == parts.lastIndex
+                    val qMode = if (i == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+                    val uid = if (isLast) "simvc_final_${baseId}_$i" else "simvc_part_${baseId}_$i"
+                    val r = t.speak(parts[i], qMode, params, uid)
+                    if (r == TextToSpeech.ERROR) {
+                        if (!startedAny) { fail("TTS বাজানো শুরু করা যায়নি"); return }
+                        break
+                    }
+                    startedAny = true
+                    if (!isLast) {
+                        t.playSilentUtterance(pauseMs, TextToSpeech.QUEUE_ADD, "simvc_pause_${baseId}_$i")
+                    }
+                }
+                return
+            }
+        }
+        val uid = if (isHybridGreeting) "simvc_hybrid_${System.nanoTime()}"
+                  else "simvc_final_${System.nanoTime()}"
+        val r = t.speak(normalized, TextToSpeech.QUEUE_FLUSH, params, uid)
+        if (r == TextToSpeech.ERROR) {
+            if (isHybridGreeting) {
+                val f = pendingHybridFile; pendingHybridFile = null
+                if (f != null && f.exists()) playFileOnce(f)
+                else fail("TTS বাজানো শুরু করা যায়নি")
+            } else {
+                fail("TTS বাজানো শুরু করা যায়নি")
+            }
+        }
     }
 
     private fun playFileOnce(file: File) {
@@ -301,10 +400,14 @@ object VoicePlayer {
             return
         }
         when (val s = currentSource) {
-            is VoiceSource.Tts -> handler.postDelayed({ if (playing) speakOnce(s.text) }, 700)
+            is VoiceSource.Tts -> handler.postDelayed({ if (playing) speakOnce(s.text, isHybridGreeting = false) }, 700)
             is VoiceSource.Rec -> {
                 releasePlayer()
                 handler.postDelayed({ if (playing) playFileOnce(s.file) }, 700)
+            }
+            is VoiceSource.Hybrid -> {
+                releasePlayer()
+                handler.postDelayed({ if (playing && lastCtx != null) startHybridOnce(lastCtx!!, s) }, 700)
             }
             null -> {}
         }
@@ -329,6 +432,7 @@ object VoicePlayer {
         callPlaying = false
         playing = false
         remainingRepeats = 0
+        pendingHybridFile = null
         onDone = null
         onError = null
         currentSource = null

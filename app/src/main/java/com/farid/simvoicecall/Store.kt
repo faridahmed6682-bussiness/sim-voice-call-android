@@ -51,6 +51,19 @@ object Prefs {
     const val GEMINI_TEXT_MODEL = "geminiTextModel"
     const val GEMINI_TTS_MODEL = "geminiTtsModel"
     const val GEMINI_VOICE = "geminiVoice"
+    const val TTS_NATURAL_NORMALIZE = "ttsNaturalNormalize"
+    const val TTS_SENTENCE_PAUSE = "ttsSentencePause"
+    const val TTS_PAUSE_MS = "ttsPauseMs"
+    const val HYBRID_GREETING = "hybridGreeting"
+    const val DAILY_CALL_LIMIT = "dailyCallLimit"
+    const val RANDOM_DELAY_ENABLED = "randomDelayEnabled"
+    const val RANDOM_DELAY_MIN = "randomDelayMin"
+    const val RANDOM_DELAY_MAX = "randomDelayMax"
+    const val SMS_TEMPLATE = "smsTemplate"
+    const val DAILY_STATS_DATE = "dailyStatsDate"
+    const val DAILY_CALLS = "dailyCalls"
+    const val DAILY_ANSWERED = "dailyAnswered"
+    const val DAILY_DURATION_SEC = "dailyDurationSec"
 
     fun calledOrderIds(ctx: Context): MutableSet<String> =
         (p(ctx).getStringSet(CALLED_ORDER_IDS, emptySet()) ?: emptySet()).toMutableSet()
@@ -271,3 +284,150 @@ object Recordings {
         return list(ctx).firstOrNull { it.id == id } ?: list(ctx).firstOrNull()
     }
 }
+
+/** দৈনিক কল ও মিনিটের হিসাব — তারিখ বদলালে স্বয়ংক্রিয়ভাবে রিসেট হয়। */
+object DailyStats {
+    data class Snapshot(val date: String, val calls: Int, val answered: Int, val durationSec: Long)
+
+    private fun today(): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+
+    private fun ensureDate(ctx: Context): String {
+        val t = today()
+        if (Prefs.getString(ctx, Prefs.DAILY_STATS_DATE, "") != t) {
+            Prefs.putString(ctx, Prefs.DAILY_STATS_DATE, t)
+            Prefs.putInt(ctx, Prefs.DAILY_CALLS, 0)
+            Prefs.putInt(ctx, Prefs.DAILY_ANSWERED, 0)
+            Prefs.putInt(ctx, Prefs.DAILY_DURATION_SEC, 0)
+        }
+        return t
+    }
+
+    @Synchronized fun record(ctx: Context, answered: Boolean, durationSec: Long) {
+        ensureDate(ctx)
+        Prefs.putInt(ctx, Prefs.DAILY_CALLS, Prefs.getInt(ctx, Prefs.DAILY_CALLS, 0) + 1)
+        if (answered) {
+            Prefs.putInt(ctx, Prefs.DAILY_ANSWERED, Prefs.getInt(ctx, Prefs.DAILY_ANSWERED, 0) + 1)
+        }
+        val addSec = durationSec.coerceIn(0, 3600).toInt()
+        Prefs.putInt(ctx, Prefs.DAILY_DURATION_SEC,
+            Prefs.getInt(ctx, Prefs.DAILY_DURATION_SEC, 0) + addSec)
+    }
+
+    @Synchronized fun snapshot(ctx: Context): Snapshot {
+        val d = ensureDate(ctx)
+        return Snapshot(
+            date = d,
+            calls = Prefs.getInt(ctx, Prefs.DAILY_CALLS, 0),
+            answered = Prefs.getInt(ctx, Prefs.DAILY_ANSWERED, 0),
+            durationSec = Prefs.getInt(ctx, Prefs.DAILY_DURATION_SEC, 0).toLong()
+        )
+    }
+
+    fun summaryBn(ctx: Context): String {
+        val s = snapshot(ctx)
+        val mins = (s.durationSec + 59) / 60
+        val limit = Prefs.getInt(ctx, Prefs.DAILY_CALL_LIMIT, 0)
+        val limitTxt = if (limit > 0) " / সীমা $limit" else ""
+        return "আজকের হিসাব: কল ${s.calls}$limitTxt · উত্তর ${s.answered} · আনুমানিক ${mins} মিনিট"
+    }
+}
+
+/** Do Not Call (ব্লক লিস্ট) — filesDir/dnc.json (E.164 ফরম্যাটে)। */
+object DncStore {
+    private var cache: MutableSet<String>? = null
+
+    @Synchronized fun load(ctx: Context): MutableSet<String> {
+        cache?.let { return it }
+        val f = File(ctx.filesDir, "dnc.json")
+        val set = LinkedHashSet<String>()
+        if (f.exists()) {
+            try {
+                val list = MiniJson.parse(f.readText()) as? List<*>
+                list?.forEach { item ->
+                    val s = item?.toString() ?: return@forEach
+                    if (s.isNotBlank()) set.add(s)
+                }
+            } catch (e: Exception) {}
+        }
+        cache = set
+        return set
+    }
+
+    @Synchronized private fun save(ctx: Context, set: Set<String>) {
+        File(ctx.filesDir, "dnc.json").writeText(MiniJson.stringify(set.toList()))
+    }
+
+    @Synchronized fun contains(ctx: Context, rawPhone: String): Boolean {
+        val ok = BdPhone.validate(rawPhone) as? PhoneResult.Ok ?: return false
+        return ok.e164 in load(ctx)
+    }
+
+    @Synchronized fun addText(ctx: Context, rawText: String): Pair<Int, Int> {
+        val set = load(ctx)
+        val parsed = Importer.parse(rawText, existing = emptySet())
+        var added = 0
+        for (e in parsed.entries) {
+            if (set.add(e.phone)) added++
+        }
+        save(ctx, set)
+        return added to parsed.invalid.size
+    }
+
+    @Synchronized fun remove(ctx: Context, rawPhone: String): Boolean {
+        val set = load(ctx)
+        val key = (BdPhone.validate(rawPhone) as? PhoneResult.Ok)?.e164 ?: rawPhone.trim()
+        val removed = set.remove(key)
+        if (removed) save(ctx, set)
+        return removed
+    }
+
+    @Synchronized fun clear(ctx: Context) {
+        val set = load(ctx)
+        set.clear()
+        save(ctx, set)
+    }
+}
+
+/** কাস্টম বাংলা স্ক্রিপ্ট টেমপ্লেট স্টোর (বিল্ট-ইন + ব্যবহারকারীর সেভ করা)। */
+object TemplateStore {
+    @Synchronized fun customList(ctx: Context): List<ScriptTemplate> {
+        val f = File(ctx.filesDir, "templates.json")
+        if (!f.exists()) return emptyList()
+        return try {
+            val list = MiniJson.parse(f.readText()) as? List<*> ?: return emptyList()
+            list.mapNotNull { item ->
+                val m = item as? Map<*, *> ?: return@mapNotNull null
+                val id = m["id"]?.toString() ?: return@mapNotNull null
+                val title = m["title"]?.toString() ?: return@mapNotNull null
+                val body = m["body"]?.toString() ?: return@mapNotNull null
+                ScriptTemplate(id = id, title = title, body = body, builtIn = false)
+            }
+        } catch (e: Exception) { emptyList() }
+    }
+
+    @Synchronized fun all(ctx: Context): List<ScriptTemplate> =
+        BuiltInTemplates.ALL + customList(ctx)
+
+    @Synchronized fun addCustom(ctx: Context, title: String, body: String): ScriptTemplate {
+        val tpl = ScriptTemplate(
+            id = "tpl_${System.currentTimeMillis()}",
+            title = title.trim(),
+            body = body.trim(),
+            builtIn = false
+        )
+        saveCustom(ctx, customList(ctx) + tpl)
+        return tpl
+    }
+
+    @Synchronized fun deleteCustom(ctx: Context, id: String) {
+        saveCustom(ctx, customList(ctx).filter { it.id != id })
+    }
+
+    private fun saveCustom(ctx: Context, items: List<ScriptTemplate>) {
+        val maps = items.map {
+            linkedMapOf<String, Any?>("id" to it.id, "title" to it.title, "body" to it.body)
+        }
+        File(ctx.filesDir, "templates.json").writeText(MiniJson.stringify(maps))
+    }
+}
+

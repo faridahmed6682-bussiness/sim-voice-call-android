@@ -66,6 +66,12 @@ class MainActivity : Activity() {
     private lateinit var voiceSpinner: Spinner
     private lateinit var speedLabel: TextView
     private lateinit var pitchLabel: TextView
+    private lateinit var hybridGreetingField: EditText
+    private lateinit var templateSpinner: Spinner
+    private lateinit var dailyStatsText: TextView
+    private lateinit var dncPasteField: EditText
+    private lateinit var dncStatusText: TextView
+    private lateinit var smsTemplateField: EditText
     private lateinit var apiKeyField: EditText
     private lateinit var serverUrlField: EditText
     private lateinit var simSpinner: Spinner
@@ -293,6 +299,9 @@ class MainActivity : Activity() {
         btn(root, "ভয়েস টেস্ট শুনুন (কল ছাড়া)") { previewVoice(manualMessage.text.toString()) }
         btn(root, "📞 টেস্ট কল করুন") { manualCall() }
         btn(root, "কল কাটুন") { CallEngine.hangupByUser(this) }
+        btn(root, "💬 এক-ট্যাপ বাংলা SMS পাঠান") {
+            openSmsApp(manualPhone.text.toString().trim(), "")
+        }
 
         // ---------- ভয়েস বাছাই
         section(root, "২) ভয়েস বাছাই (সব কলের জন্য)")
@@ -300,17 +309,27 @@ class MainActivity : Activity() {
         val rbTts = RadioButton(this).apply { text = "লাইভ বাংলা TTS (লেখা থেকে)"; id = 1 }
         val rbRec = RadioButton(this).apply { text = "রেকর্ড করা / ইমপোর্ট করা ভয়েস"; id = 2 }
         val rbAi = RadioButton(this).apply { text = "সেভ করা AI ভয়েস (TTS স্টুডিও)"; id = 3 }
-        sourceGroup.addView(rbTts); sourceGroup.addView(rbRec); sourceGroup.addView(rbAi)
+        val rbHybrid = RadioButton(this).apply { text = "হাইব্রিড (লাইভ নাম TTS + রেকর্ড করা অডিও)"; id = 4 }
+        sourceGroup.addView(rbTts); sourceGroup.addView(rbRec)
+        sourceGroup.addView(rbAi); sourceGroup.addView(rbHybrid)
         when (Prefs.getString(this, Prefs.VOICE_SOURCE, "TTS")) {
             "REC" -> rbRec.isChecked = true
             "AI" -> rbAi.isChecked = true
+            "HYBRID" -> rbHybrid.isChecked = true
             else -> rbTts.isChecked = true
         }
         sourceGroup.setOnCheckedChangeListener { _, id ->
             Prefs.putString(this, Prefs.VOICE_SOURCE,
-                when (id) { 2 -> "REC"; 3 -> "AI"; else -> "TTS" })
+                when (id) { 2 -> "REC"; 3 -> "AI"; 4 -> "HYBRID"; else -> "TTS" })
         }
         root.addView(sourceGroup)
+        label(root, "হাইব্রিড শুরুর লাইভ TTS সম্ভাষণ ({greeting} ও {name} সমর্থিত):")
+        hybridGreetingField = field(root, "{greeting} {name}।",
+            Prefs.getString(this, Prefs.HYBRID_GREETING, "{greeting} {name}।"))
+        btn(root, "হাইব্রিড সম্ভাষণ সেভ করুন") {
+            Prefs.putString(this, Prefs.HYBRID_GREETING, hybridGreetingField.text.toString().trim())
+            toast("হাইব্রিড সম্ভাষণ সেভ হয়েছে")
+        }
         label(root, "মেসেজ কয়বার বাজবে:")
         spinner(root, listOf("১ বার", "২ বার"),
             Prefs.getInt(this, Prefs.REPEAT, 2) - 1) { pos ->
@@ -365,7 +384,26 @@ class MainActivity : Activity() {
                 refreshSpeedPitchLabels()
             })
         })
+        check(root, "স্বয়ংক্রিয় উচ্চারণ ঠিক করা (COD, Tk/৳, kg, bKash ইত্যাদি বাংলায়)",
+            Prefs.TTS_NATURAL_NORMALIZE, true)
+        check(root, "বাক্যের মাঝে স্বাভাবিক বিরতি (দাঁড়ি/প্রশ্ন/বিস্ময়ে)",
+            Prefs.TTS_SENTENCE_PAUSE, true)
+        label(root, "বাক্যের মাঝের বিরতির সময়:")
+        val pauseOptions = listOf(250, 350, 500)
+        spinner(root, pauseOptions.map { "${it} ms" },
+            pauseOptions.indexOf(Prefs.getInt(this, Prefs.TTS_PAUSE_MS, 350)).coerceAtLeast(1)) { pos ->
+            Prefs.putInt(this, Prefs.TTS_PAUSE_MS, pauseOptions[pos])
+        }
         btn(root, "▶ শুনুন (প্রিভিউ)") { previewVoice(studioText.text.toString()) }
+        btn(root, "স্বাভাবিকীকৃত লেখা দেখুন") {
+            val raw = Scripts.render(studioText.text.toString(), name = "রহিম")
+            val norm = BanglaTtsNormalizer.normalize(raw)
+            AlertDialog.Builder(this)
+                .setTitle("TTS যা পড়বে")
+                .setMessage(norm)
+                .setPositiveButton("ঠিক আছে", null)
+                .show()
+        }
         btn(root, "AI ভয়েস বানিয়ে সেভ করুন") { generateAiVoice() }
         btn(root, "বাংলা TTS ডেটা নামানোর সেটিংস") {
             try {
@@ -392,13 +430,25 @@ class MainActivity : Activity() {
             startActivityForResult(intent, REQ_IMPORT_FILE)
         }
         importInfo = label(root, "")
-        label(root, "মেসেজ টেমপ্লেট — {name} লিখলে CSV-র নাম বসবে:")
+        label(root, "মেসেজ টেমপ্লেট — {greeting} ও {name} লিখলে সময়/নাম বসবে:")
+        templateSpinner = spinner(root, listOf("টেমপ্লেট বাছুন"), 0) { pos ->
+            val all = TemplateStore.all(this)
+            all.getOrNull(pos - 1)?.let { tpl ->
+                templateField.setText(tpl.body)
+                manualMessage.setText(Scripts.render(tpl.body, name = ""))
+                studioText.setText(tpl.body)
+                Prefs.putString(this, Prefs.TEMPLATE, tpl.body)
+                toast("টেমপ্লেট বসানো হয়েছে: ${tpl.title}")
+            }
+        }
         templateField = field(root, "টেমপ্লেট",
             Prefs.getString(this, Prefs.TEMPLATE, Scripts.DEFAULT_TEMPLATE), multiline = true)
         btn(root, "টেমপ্লেট সেভ করুন") {
             Prefs.putString(this, Prefs.TEMPLATE, templateField.text.toString())
             toast("টেমপ্লেট সেভ হয়েছে")
         }
+        btn(root, "নতুন কাস্টম টেমপ্লেট হিসেবে সংরক্ষণ") { saveCustomTemplateDialog() }
+        btn(root, "কাস্টম টেমপ্লেট মুছুন") { deleteCustomTemplateDialog() }
         label(root, "দুই কলের মাঝে বিরতি (সেকেন্ড):")
         val delayOptions = listOf(5, 10, 15, 30, 60)
         spinner(root, delayOptions.map { "$it সেকেন্ড" },
@@ -406,6 +456,31 @@ class MainActivity : Activity() {
             Prefs.putInt(this, Prefs.DELAY_SEC, delayOptions[pos])
             refreshProgress()
         }
+        check(root, "র‍্যান্ডম বিরতি (SIM ব্লক ঝুঁকি কমাতে)", Prefs.RANDOM_DELAY_ENABLED, false)
+        val randRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val minDelayField = field(randRow, "সর্বনিম্ন (সেকেন্ড)",
+            Prefs.getInt(this, Prefs.RANDOM_DELAY_MIN, 15).toString())
+        minDelayField.inputType = InputType.TYPE_CLASS_NUMBER
+        minDelayField.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        val maxDelayField = field(randRow, "সর্বোচ্চ (সেকেন্ড)",
+            Prefs.getInt(this, Prefs.RANDOM_DELAY_MAX, 40).toString())
+        maxDelayField.inputType = InputType.TYPE_CLASS_NUMBER
+        maxDelayField.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        root.addView(randRow)
+        val limitField = field(root, "দৈনিক সর্বোচ্চ কল সীমা (0 = সীমাহীন)",
+            Prefs.getInt(this, Prefs.DAILY_CALL_LIMIT, 0).toString())
+        limitField.inputType = InputType.TYPE_CLASS_NUMBER
+        btn(root, "র‍্যান্ডম বিরতি ও কল সীমা সেভ করুন") {
+            val lo = (minDelayField.text.toString().toIntOrNull() ?: 15).coerceIn(3, 300)
+            val hi = maxOf(lo, (maxDelayField.text.toString().toIntOrNull() ?: 40).coerceIn(3, 300))
+            val lim = (limitField.text.toString().toIntOrNull() ?: 0).coerceIn(0, 5000)
+            Prefs.putInt(this, Prefs.RANDOM_DELAY_MIN, lo)
+            Prefs.putInt(this, Prefs.RANDOM_DELAY_MAX, hi)
+            Prefs.putInt(this, Prefs.DAILY_CALL_LIMIT, lim)
+            toast("সেভ হয়েছে: বিরতি ${lo}–${hi}s · সীমা ${if (lim == 0) "সীমাহীন" else lim}")
+            refreshProgress()
+        }
+        dailyStatsText = label(root, "", 14f)
         check(root, "উত্তর না পেলে ফলো-আপ কল (১–২ ঘণ্টা পর আবার)", Prefs.FOLLOWUP_ENABLED, true) {
             FollowUpScheduler.scheduleNext(this)
         }
@@ -496,6 +571,7 @@ class MainActivity : Activity() {
             startActivityForResult(intent, REQ_EXPORT_CSV)
         }
         btn(root, "রেজাল্ট CSV শেয়ার করুন") { shareCsv() }
+        btn(root, "💬 উত্তর না পাওয়া নম্বরে SMS পাঠান") { pickUnansweredForSms() }
         btn(root, "উত্তর পাওয়া নম্বর আবার কিউতে (ম্যানুয়াল)") {
             if (queueEditBlocked()) return@btn
             confirm("উত্তর পাওয়া সব নম্বর আবার pending হবে, আবার কল যাবে। নিশ্চিত?") {
@@ -611,6 +687,31 @@ class MainActivity : Activity() {
         btn(root, "স্টুডিওর লেখাটা Gemini দিয়ে সুন্দর করুন") { geminiScript(improve = true) }
         btn(root, "Gemini TTS দিয়ে ভয়েস বানিয়ে সেভ করুন") { geminiTts() }
 
+        // ---------- Do Not Call (ব্লক লিস্ট) ও SMS টেমপ্লেট
+        section(root, "৮) Do Not Call (ব্লক লিস্ট) ও SMS ফলো-আপ")
+        label(root, "ব্লক লিস্টে থাকা নম্বরে Bulk কিউ বা সার্ভার অটো কল যাবে না।")
+        dncPasteField = field(root, "ব্লক করার নম্বর (এক বা একাধিক, লাইন/কমা)")
+        dncPasteField.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+        btn(root, "ব্লক লিস্টে যোগ করুন") {
+            val txt = dncPasteField.text.toString()
+            if (txt.isBlank()) { toast("নম্বর লিখুন"); return@btn }
+            val (added, invalid) = DncStore.addText(this, txt)
+            dncPasteField.setText("")
+            toast("ব্লক লিস্টে যোগ: ${added}টি · ভুল: ${invalid}টি")
+            refreshDncStatus()
+        }
+        btn(root, "ব্লক লিস্ট দেখুন / মুছুন") { manageDncDialog() }
+        dncStatusText = label(root, "", 13f)
+        label(root, "এক-ট্যাপ বাংলা SMS ফলো-আপ টেমপ্লেট:")
+        smsTemplateField = field(root, "SMS লেখা",
+            Prefs.getString(this, Prefs.SMS_TEMPLATE,
+                "আসসালামু আলাইকুম {name}। মুনসি স্টোর থেকে আপনার অর্ডার সম্পর্কে কল করেছিলাম। অনুগ্রহ করে সুবিধামতো এই নম্বরে কল করুন। ধন্যবাদ।"),
+            multiline = true)
+        btn(root, "SMS টেমপ্লেট সেভ করুন") {
+            Prefs.putString(this, Prefs.SMS_TEMPLATE, smsTemplateField.text.toString().trim())
+            toast("SMS টেমপ্লেট সেভ হয়েছে")
+        }
+
         // ---------- লগ
         section(root, "লগ")
         logText = label(root, "", 13f)
@@ -619,6 +720,8 @@ class MainActivity : Activity() {
         refreshRecordings()
         refreshVoiceList()
         refreshSpeedPitchLabels()
+        refreshTemplateSpinner()
+        refreshDncStatus()
         refreshSimList()
         refreshStatus()
         refreshProgress()
@@ -699,6 +802,9 @@ class MainActivity : Activity() {
             ServiceState.running && ServiceState.paused -> "বিরতিতে"
             ServiceState.running -> "চলছে (${ServiceState.mode})"
             else -> "বন্ধ"
+        }
+        if (::dailyStatsText.isInitialized) {
+            dailyStatsText.text = DailyStats.summaryBn(this)
         }
         progressText.text =
             "কিউ: মোট ${st.total} · হয়েছে ${st.done} · উত্তর ${st.answered} · " +
@@ -866,6 +972,15 @@ class MainActivity : Activity() {
 
     private fun currentVoice(textForTts: String): VoiceSource {
         val source = Prefs.getString(this, Prefs.VOICE_SOURCE, "TTS")
+        if (source == "HYBRID") {
+            val rec = Recordings.selected(this)
+            if (rec != null) {
+                val greetTpl = Prefs.getString(this, Prefs.HYBRID_GREETING, "{greeting} {name}।")
+                val greeting = Scripts.render(greetTpl, name = "")
+                return VoiceSource.Hybrid(greeting, Recordings.file(this, rec), rec.name)
+            }
+            toast("হাইব্রিডের জন্য রেকর্ডিং বাছা নেই — TTS দিয়ে চলবে")
+        }
         if (source == "REC" || source == "AI") {
             val rec = Recordings.selected(this)
             if (rec != null) return VoiceSource.Rec(Recordings.file(this, rec), rec.name)
@@ -880,7 +995,7 @@ class MainActivity : Activity() {
             return
         }
         if (text.length > 600) { toast("লেখা বেশি লম্বা (সর্বোচ্চ ৬০০ অক্ষর)"); return }
-        val voice = currentVoice(text)
+        val voice = currentVoice(Scripts.render(text, name = ""))
         VoicePlayer.playPreview(this, voice, Prefs.getBool(this, Prefs.BOOST, false),
             done = { toast("প্রিভিউ শেষ") },
             error = { toast(it) })
@@ -902,15 +1017,19 @@ class MainActivity : Activity() {
             CallSession(
                 phone = phone,
                 displayName = phone,
-                voice = currentVoice(manualMessage.text.toString()),
+                voice = currentVoice(Scripts.render(manualMessage.text.toString(), name = "")),
                 repeat = Prefs.getInt(this, Prefs.REPEAT, 2),
                 boost = Prefs.getBool(this, Prefs.BOOST, false),
                 tag = "manual"
             ) { outcome ->
                 handler.post {
+                    if (outcome.result != CallResult.CANCELLED) {
+                        DailyStats.record(this, outcome.result == CallResult.ANSWERED, outcome.durationSec)
+                    }
                     toast("টেস্ট কল: ${outcome.result} — ${outcome.note}" +
                         if (outcome.durationSec > 0) " (${outcome.durationSec} সেকেন্ড)" else "")
                     refreshStatus()
+                    refreshProgress()
                 }
             }
         )
@@ -1122,15 +1241,128 @@ class MainActivity : Activity() {
         val entries = QueueStore.load(this)
         val existing = entries.map { it.phone }.toSet()
         val result = Importer.parse(text, existing)
-        entries.addAll(result.entries)
+        val (kept, dncSkipped) = DncLogic.filterOut(result.entries, DncStore.load(this))
+        entries.addAll(kept)
         QueueStore.save(this)
         val invalidPreview = result.invalid.take(10).joinToString("\n")
-        importInfo.text = "যোগ হয়েছে: ${result.entries.size}টি · " +
-            "ডুপ্লিকেট বাদ: ${result.duplicates}টি · ভুল: ${result.invalid.size}টি" +
+        importInfo.text = "যোগ হয়েছে: ${kept.size}টি · " +
+            "ডুপ্লিকেট বাদ: ${result.duplicates}টি · " +
+            (if (dncSkipped > 0) "ব্লক লিস্ট বাদ: ${dncSkipped}টি · " else "") +
+            "ভুল: ${result.invalid.size}টি" +
             if (invalidPreview.isNotEmpty()) "\nভুলগুলো:\n$invalidPreview" else ""
-        AppLog.add(this, "ইমপোর্ট: ${result.entries.size}টি যোগ, " +
-            "${result.duplicates} ডুপ্লিকেট, ${result.invalid.size} ভুল")
+        AppLog.add(this, "ইমপোর্ট: ${kept.size}টি যোগ, " +
+            "${result.duplicates} ডুপ্লিকেট, $dncSkipped DNC বাদ, ${result.invalid.size} ভুল")
         refreshProgress()
+    }
+
+    // ------------------------------------------------ টেমপ্লেট, DNC ও SMS সাহায্য
+
+    private fun refreshTemplateSpinner() {
+        if (!::templateSpinner.isInitialized) return
+        val items = listOf("টেমপ্লেট বাছুন") + TemplateStore.all(this).map {
+            (if (it.builtIn) "★ " else "✎ ") + it.title
+        }
+        templateSpinner.adapter =
+            ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, items)
+        templateSpinner.setSelection(0, false)
+    }
+
+    private fun saveCustomTemplateDialog() {
+        val body = templateField.text.toString().trim()
+        if (body.isEmpty()) { toast("আগে টেমপ্লেটের লেখা লিখুন"); return }
+        val input = EditText(this).apply { hint = "টেমপ্লেটের নাম (যেমন: ঈদ অফার)" }
+        AlertDialog.Builder(this)
+            .setTitle("কাস্টম টেমপ্লেট সংরক্ষণ")
+            .setView(input)
+            .setPositiveButton("সেভ") { _, _ ->
+                val title = input.text.toString().trim()
+                if (title.isEmpty()) { toast("নাম লিখুন"); return@setPositiveButton }
+                TemplateStore.addCustom(this, title, body)
+                refreshTemplateSpinner()
+                toast("টেমপ্লেট সংরক্ষিত: $title")
+            }
+            .setNegativeButton("বাতিল", null)
+            .show()
+    }
+
+    private fun deleteCustomTemplateDialog() {
+        val customs = TemplateStore.customList(this)
+        if (customs.isEmpty()) { toast("কোনো কাস্টম টেমপ্লেট নেই"); return }
+        val titles = customs.map { it.title }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("কোন টেমপ্লেট মুছবেন?")
+            .setItems(titles) { _, which ->
+                val tpl = customs[which]
+                TemplateStore.deleteCustom(this, tpl.id)
+                refreshTemplateSpinner()
+                toast("মুছে ফেলা হয়েছে: ${tpl.title}")
+            }
+            .setNegativeButton("বাতিল", null)
+            .show()
+    }
+
+    private fun refreshDncStatus() {
+        if (!::dncStatusText.isInitialized) return
+        val list = DncStore.load(this)
+        dncStatusText.text = if (list.isEmpty()) "ব্লক লিস্ট খালি"
+        else "ব্লক লিস্টে মোট ${list.size}টি নম্বর আছে"
+    }
+
+    private fun manageDncDialog() {
+        val list = DncStore.load(this).toList()
+        if (list.isEmpty()) { toast("ব্লক লিস্ট খালি"); return }
+        AlertDialog.Builder(this)
+            .setTitle("ব্লক লিস্ট (${list.size}টি) — বাদ দিতে ট্যাপ করুন")
+            .setItems(list.toTypedArray()) { _, which ->
+                val phone = list[which]
+                DncStore.remove(this, phone)
+                refreshDncStatus()
+                toast("ব্লক লিস্ট থেকে বাদ: $phone")
+            }
+            .setNeutralButton("সব মুছুন") { _, _ ->
+                DncStore.clear(this)
+                refreshDncStatus()
+                toast("ব্লক লিস্ট পরিষ্কার করা হয়েছে")
+            }
+            .setNegativeButton("বন্ধ", null)
+            .show()
+    }
+
+    private fun openSmsApp(rawPhone: String, name: String) {
+        val phoneOk = BdPhone.validate(rawPhone) as? PhoneResult.Ok
+        if (phoneOk == null) { toast("সঠিক বাংলাদেশি মোবাইল নম্বর দিন"); return }
+        val tpl = Prefs.getString(
+            this, Prefs.SMS_TEMPLATE,
+            "আসসালামু আলাইকুম {name}। মুনসি স্টোর থেকে আপনার অর্ডার সম্পর্কে কল করেছিলাম। অনুগ্রহ করে সুবিধামতো এই নম্বরে কল করুন। ধন্যবাদ।"
+        )
+        val body = Scripts.render(tpl, name = name, number = phoneOk.local)
+        try {
+            val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:${phoneOk.local}")).apply {
+                putExtra("sms_body", body)
+            }
+            startActivity(intent)
+        } catch (e: Exception) {
+            toast("SMS অ্যাপ খোলা যায়নি: ${e.message}")
+        }
+    }
+
+    private fun pickUnansweredForSms() {
+        val targets = QueueStore.load(this).filter {
+            it.status == EntryStatus.NO_ANSWER || it.status == EntryStatus.BUSY ||
+                it.status == EntryStatus.REJECTED || it.status == EntryStatus.FAILED
+        }
+        if (targets.isEmpty()) { toast("উত্তর না পাওয়া/ব্যস্ত নম্বর নেই"); return }
+        val shown = targets.take(50)
+        val labels = shown.map { "${it.name.ifBlank { "-" }} · ${it.phone} (${statusBn(it.status)})" }
+            .toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("SMS পাঠাতে নম্বর বাছুন")
+            .setItems(labels) { _, which ->
+                val e = shown[which]
+                openSmsApp(e.phone, e.name)
+            }
+            .setNegativeButton("বাতিল", null)
+            .show()
     }
 
     private fun shareCsv() {

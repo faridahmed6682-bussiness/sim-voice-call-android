@@ -1124,4 +1124,177 @@ class CoreTest {
             tmpDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun cloudProvidersIntegration() {
+        var lastUrl = ""
+        var lastCt = ""
+        var lastHeaders = emptyMap<String, String>()
+        var lastBody = ""
+        val transport = ProviderTransport { url, ct, headers, body ->
+            lastUrl = url
+            lastCt = ct
+            lastHeaders = headers
+            lastBody = body
+            ProviderHttpResp(201, """{"sid":"CA123","callId":"sc-99","uuid":"vn-77","id":"mb-55","status":"queued"}""")
+        }
+
+        // 1. Twilio: inline TwiML <Say> XML escaping + Basic auth + form encoding
+        val twRes = VoiceProviders.sendCall(
+            ProviderRequest(
+                provider = CloudVoiceProvider.TWILIO,
+                url = "https://api.twilio.com",
+                accountId = "AC1234567890abcdef1234567890",
+                secret = "dummy-twilio-token",
+                from = "+14155550100",
+                to = "01711111111",
+                text = "A & B <test>",
+                language = "bn"
+            ),
+            transport
+        )
+        assertTrue(twRes.ok)
+        assertEquals("CA123", twRes.callId)
+        assertEquals("https://api.twilio.com/2010-04-01/Accounts/AC1234567890abcdef1234567890/Calls.json", lastUrl)
+        assertEquals("application/x-www-form-urlencoded", lastCt)
+        assertTrue(lastHeaders["Authorization"].orEmpty().startsWith("Basic "))
+        assertTrue(lastBody.contains("Twiml="))
+        assertTrue(java.net.URLDecoder.decode(lastBody, "UTF-8").contains("A &amp; B &lt;test&gt;"))
+
+        // 2. ClickSend: JSON TTS + rejects audioFileUrl
+        val csRes = VoiceProviders.sendCall(
+            ProviderRequest(
+                provider = CloudVoiceProvider.CLICKSEND,
+                url = CloudVoiceProvider.CLICKSEND.defaultUrl,
+                accountId = "demo_user",
+                secret = "dummy-cs-key",
+                to = "01822222222",
+                text = "Hello ClickSend",
+                language = "en"
+            ),
+            transport
+        )
+        assertTrue(csRes.ok)
+        assertEquals("application/json", lastCt)
+        assertTrue(lastBody.contains("\"Hello ClickSend\""))
+        var csAudioRejected = false
+        try {
+            VoiceProviders.sendCall(
+                ProviderRequest(
+                    provider = CloudVoiceProvider.CLICKSEND,
+                    url = CloudVoiceProvider.CLICKSEND.defaultUrl,
+                    accountId = "demo_user",
+                    secret = "dummy-cs-key",
+                    to = "01822222222",
+                    audioFileUrl = "https://litterbox.catbox.moe/a.mp3"
+                ),
+                transport
+            )
+        } catch (_: IllegalArgumentException) {
+            csAudioRejected = true
+        }
+        assertTrue(csAudioRejected)
+
+        // 3. MessageBird: AccessKey + inline callFlow play
+        val mbRes = VoiceProviders.sendCall(
+            ProviderRequest(
+                provider = CloudVoiceProvider.MESSAGEBIRD,
+                url = CloudVoiceProvider.MESSAGEBIRD.defaultUrl,
+                secret = "dummy-mb-access-key",
+                from = "+442079460958",
+                to = "01933333333",
+                audioFileUrl = "https://litterbox.catbox.moe/v.mp3"
+            ),
+            transport
+        )
+        assertTrue(mbRes.ok)
+        assertEquals("AccessKey dummy-mb-access-key", lastHeaders["Authorization"])
+        assertTrue(lastBody.contains("\"action\":\"play\""))
+
+        // 4. Sinch: regional host allowed + customCallout playFiles + 1 MB limit enforced
+        val scRes = VoiceProviders.sendCall(
+            ProviderRequest(
+                provider = CloudVoiceProvider.SINCH,
+                url = "https://calling-apse1.api.sinch.com/calling/v1/callouts",
+                accountId = "sinch-app-key",
+                secret = "sinch-app-secret",
+                from = "+14155550101",
+                to = "01644444444",
+                audioFileUrl = "https://litterbox.catbox.moe/v.wav"
+            ),
+            transport
+        )
+        assertTrue(scRes.ok)
+        assertTrue(lastBody.contains("\"method\":\"customCallout\""))
+        assertTrue(lastBody.contains("\"playFiles\""))
+        val bigTmp = java.io.File.createTempFile("sinch_big_", ".mp3").apply { writeBytes(ByteArray(1024 * 1024 + 10)) }
+        var sinchTooBig = false
+        try {
+            VoiceProviders.validateAudioForProvider(CloudVoiceProvider.SINCH, bigTmp)
+        } catch (_: IllegalArgumentException) {
+            sinchTooBig = true
+        } finally {
+            bigTmp.delete()
+        }
+        assertTrue(sinchTooBig)
+
+        // 5. Vonage: Bearer JWT + inline ncco stream
+        val vnRes = VoiceProviders.sendCall(
+            ProviderRequest(
+                provider = CloudVoiceProvider.VONAGE,
+                url = CloudVoiceProvider.VONAGE.defaultUrl,
+                secret = "dummy-vonage-jwt-token",
+                from = "+14155550102",
+                to = "01555555555",
+                audioFileUrl = "https://litterbox.catbox.moe/v.mp3"
+            ),
+            transport
+        )
+        assertTrue(vnRes.ok)
+        assertEquals("Bearer dummy-vonage-jwt-token", lastHeaders["Authorization"])
+        assertTrue(lastBody.contains("\"action\":\"stream\""))
+
+        // 6. Custom REST: SSRF protection + safe JSON escaping
+        assertTrue(VoiceProviders.validateSafePublicHttpsUrl("http://example.com/call") == null)
+        assertTrue(VoiceProviders.validateSafePublicHttpsUrl("https://localhost/call") == null)
+        assertTrue(VoiceProviders.validateSafePublicHttpsUrl("https://127.0.0.1/call") == null)
+        assertTrue(VoiceProviders.validateSafePublicHttpsUrl("https://192.168.1.5/call") == null)
+        assertTrue(VoiceProviders.validateSafePublicHttpsUrl("https://10.0.0.1/call") == null)
+        assertTrue(VoiceProviders.validateSafePublicHttpsUrl("https://hooks.example.com/voice") != null)
+
+        val custRes = VoiceProviders.sendCall(
+            ProviderRequest(
+                provider = CloudVoiceProvider.CUSTOM,
+                url = "https://hooks.example.com/voice",
+                secret = "my-custom-secret",
+                from = "8801700000000",
+                to = "01712345678",
+                name = "করিম \"ভিআইপি\"",
+                text = "লাইন১\nলাইন২",
+                customAuth = CustomAuthType.X_API_KEY,
+                customHeaderName = "X-Auth-Token"
+            ),
+            transport
+        )
+        assertTrue(custRes.ok)
+        assertEquals("my-custom-secret", lastHeaders["X-Auth-Token"])
+        val parsedCustom = MiniJson.parse(lastBody) as Map<*, *>
+        assertEquals("8801712345678", parsedCustom["to"])
+        assertEquals("করিম \"ভিআইপি\"", parsedCustom["name"])
+        assertEquals("লাইন১\nলাইন২", parsedCustom["text"])
+
+        // 7. Secret redaction on error response
+        var errMsg = ""
+        try {
+            VoiceProviders.parseResponse(
+                CloudVoiceProvider.VONAGE, 401,
+                """{"message":"Invalid token super-secret-xyz-123"}""",
+                "", "super-secret-xyz-123"
+            )
+        } catch (e: Exception) {
+            errMsg = e.message.orEmpty()
+        }
+        assertTrue(errMsg.contains("HTTP 401"))
+        assertTrue(!errMsg.contains("super-secret-xyz-123"))
+    }
 }

@@ -179,6 +179,7 @@ class MainActivity : Activity() {
     private lateinit var infobipSyncLogsBtn: Button
     private lateinit var infobipFollowUpBtn: Button
     private lateinit var infobipTemplateSpinner: Spinner
+    private lateinit var providerHub: CloudProviderHub
     private lateinit var serverFetchToQueueBtn: Button
     private var infobipVoiceItems: List<Recording> = emptyList()
     private val infobipSelectedVoiceIds = LinkedHashSet<String>()
@@ -462,6 +463,7 @@ class MainActivity : Activity() {
                 refreshInfobipVoices()
                 refreshInfobipTemplateSpinner()
                 refreshInfobipQueueStatus()
+                if (::providerHub.isInitialized) providerHub.refresh()
             }
             else -> {}
         }
@@ -1646,6 +1648,30 @@ class MainActivity : Activity() {
             fetchServerOrdersToQueue()
         }
 
+        providerHub = CloudProviderHub(
+            ctx = this,
+            handler = handler,
+            parent = subContents.getValue(SubPage.SERVER_MODE),
+            toast = { toast(it) },
+            confirm = { msg, yes -> confirm(msg, yes) },
+            getSelectedVoices = { getSelectedInfobipVoices() },
+            openVoiceTab = { stopInfobipPreview(); selectTab(1) },
+            onQueueUpdated = { refreshProgress(); refreshInfobipQueueStatus() }
+        )
+        providerHub.attachHubHeader()
+
+        providerHub = CloudProviderHub(
+            ctx = this,
+            handler = handler,
+            parent = subContents.getValue(SubPage.SERVER_MODE),
+            toast = { toast(it) },
+            confirm = { msg, yes -> confirm(msg, yes) },
+            getSelectedVoices = { getSelectedInfobipVoices() },
+            openVoiceTab = { stopInfobipPreview(); selectTab(1) },
+            onQueueUpdated = { refreshProgress(); refreshInfobipQueueStatus() }
+        )
+        providerHub.attachHubHeader()
+
         val infobipCard = cardVecIcon(
             subContents.getValue(SubPage.SERVER_MODE), R.drawable.ic_voice,
             "Infobip Voice API (ডিজিটাল টেস্ট কল)",
@@ -2147,6 +2173,7 @@ class MainActivity : Activity() {
             UiKit.TEXT_MUTED
         )
         refreshInfobipQueueStatus()
+        providerHub.attachAltProviderCard(infobipCard)
 
         val geminiCard = cardVecIcon(
             subContents.getValue(SubPage.GEMINI_KEYS), R.drawable.ic_ai,
@@ -3941,6 +3968,7 @@ class MainActivity : Activity() {
             val badPart = if (bad > 0) " · ⚠️ ${bad}টি অযোগ্য" else ""
             infobipVoiceInfoText.text = "✅ বাছাই করা (${selected.size}টি): একক কলে '${selected.first().name}', বাল্কে ${selected.size}টি পালাক্রমে (A/B) যাবে$badPart"
         }
+        if (::providerHub.isInitialized) providerHub.refreshVoiceSyncBanner()
     }
 
     private fun refreshInfobipQueueStatus() {

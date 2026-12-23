@@ -107,7 +107,15 @@ object Prefs {
     const val INFOBIP_VIP_BYPASS = "infobipVipBypass"
     const val INFOBIP_AUTO_FOLLOWUP = "infobipAutoFollowup"
     const val INFOBIP_SELECTED_VOICE_IDS = "infobipSelectedVoiceIds"
+    const val CLOUD_PROVIDER = "cloudProvider"
+    const val CUSTOM_AUTH_TYPE = "customProviderAuthType"
+    const val CUSTOM_HEADER_NAME = "customProviderHeaderName"
+    const val CUSTOM_JSON_TEMPLATE = "customProviderJsonTemplate"
     const val LEGACY_INFOBIP_CALLS_CONFIG_ID = "infobipCallsConfigId"
+
+    fun providerUrlKey(id: String) = "provUrl_$id"
+    fun providerAccountKey(id: String) = "provAccount_$id"
+    fun providerFromKey(id: String) = "provFrom_$id"
 
     /** পুরোনো Calls API-এর ক্যাশ করা config ID মুছে ফেলে। */
     fun clearLegacyInfobipCallsConfig(ctx: Context): Boolean {
@@ -173,6 +181,16 @@ object SecureStore {
     fun infobipKey(ctx: Context): String = secret(ctx, INFOBIP_KEY)
     fun hasInfobipKey(ctx: Context): Boolean = infobipKey(ctx).isNotEmpty()
     fun removeInfobipKey(ctx: Context) = saveSecret(ctx, INFOBIP_KEY, "")
+
+    fun saveProviderSecret(ctx: Context, providerId: String, plain: String) {
+        if (providerId == CloudVoiceProvider.INFOBIP.id) saveInfobipKey(ctx, plain)
+        else saveSecret(ctx, "provSecret_${providerId}Enc", plain)
+    }
+    fun providerSecret(ctx: Context, providerId: String): String =
+        if (providerId == CloudVoiceProvider.INFOBIP.id) infobipKey(ctx)
+        else secret(ctx, "provSecret_${providerId}Enc")
+    fun hasProviderSecret(ctx: Context, providerId: String): Boolean =
+        providerSecret(ctx, providerId).isNotEmpty()
 
     private const val GEMINI_KEY = "geminiKeyEnc"
     private const val GEMINI_POOL_KEY = "geminiKeyPoolEnc"

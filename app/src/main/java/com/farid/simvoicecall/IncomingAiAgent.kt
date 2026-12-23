@@ -366,6 +366,10 @@ object IncomingAiAgent {
         }
         if (Prefs.getBool(ctx, Prefs.AI_AUTO_SPEAKER, true)) {
             CallEngine.setCallSpeaker(ctx, activeCall, true)
+            CallEngine.raiseMediaVolume(ctx)
+            handler.postDelayed({
+                if (active && myRun == runId) CallEngine.setCallSpeaker(ctx, activeCall, true)
+            }, 450L)
         }
         if (phase != Phase.GREETING) setPhase(Phase.SPEAKING, "Gemini বলছে…")
 

@@ -2,6 +2,7 @@ package com.farid.simvoicecall
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioManager
 import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.media.audiofx.LoudnessEnhancer
@@ -31,6 +32,7 @@ object VoicePlayer {
     private var banglaOk = false
     private var player: MediaPlayer? = null
     private var enhancer: LoudnessEnhancer? = null
+    private var ttsEnhancer: LoudnessEnhancer? = null
     private val handler = Handler(Looper.getMainLooper())
 
     private var remainingRepeats = 0
@@ -370,6 +372,21 @@ object VoicePlayer {
         val pauseMs = (ctx?.let { Prefs.getInt(it, Prefs.TTS_PAUSE_MS, 350) } ?: 350)
             .toLong().coerceIn(150L, 1200L)
         val params = Bundle().apply { putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f) }
+        try { ttsEnhancer?.release() } catch (_: Exception) {}
+        ttsEnhancer = null
+        if (boostOn && ctx != null) {
+            try {
+                val am = ctx.getSystemService(AudioManager::class.java)
+                val sid = am?.generateAudioSessionId() ?: AudioManager.ERROR
+                if (sid != AudioManager.ERROR) {
+                    params.putInt(TextToSpeech.Engine.KEY_PARAM_SESSION_ID, sid)
+                    ttsEnhancer = LoudnessEnhancer(sid).apply {
+                        setTargetGain(800)
+                        enabled = true
+                    }
+                }
+            } catch (_: Exception) {}
+        }
 
         if (usePause) {
             val parts = BanglaTtsNormalizer.splitSentences(normalized)
@@ -471,9 +488,11 @@ object VoicePlayer {
     }
 
     private fun releasePlayer() {
-        try { enhancer?.release() } catch (e: Exception) {}
+        try { ttsEnhancer?.release() } catch (_: Exception) {}
+        ttsEnhancer = null
+        try { enhancer?.release() } catch (_: Exception) {}
         enhancer = null
-        try { player?.release() } catch (e: Exception) {}
+        try { player?.release() } catch (_: Exception) {}
         player = null
     }
 

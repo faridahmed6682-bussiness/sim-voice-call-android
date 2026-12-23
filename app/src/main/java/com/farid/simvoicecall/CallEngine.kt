@@ -90,6 +90,7 @@ object CallEngine {
     private var voiceRunnable: Runnable? = null
     private var hangupTimeoutRunnable: Runnable? = null
     private var hangupRetryRunnable: Runnable? = null
+    private var lastSpeakerRetryMs = 0L
 
     fun addListener(l: () -> Unit) { if (!listeners.contains(l)) listeners.add(l) }
     fun removeListener(l: () -> Unit) { listeners.remove(l) }
@@ -521,6 +522,7 @@ object CallEngine {
             if (finished || mySession != sessionId) return@Runnable
             if (answered) setStatus("উত্তর পাওয়া গেছে — সালাম ও ভয়েস বাজছে…")
             assertSpeaker(ctx)
+            raiseMediaVolume(ctx)
             VoicePlayer.play(ctx, s.voice, s.repeat.coerceIn(1, 2), s.boost,
                 done = {
                     if (mySession != sessionId) return@play
@@ -539,38 +541,68 @@ object CallEngine {
                     AppLog.add(ctx, "ভয়েস সমস্যা: $msg")
                     hangupAndFinish(CallResult.FAILED, msg)
                 })
+            handler.postDelayed({
+                if (!finished && mySession == sessionId && voiceStarted) assertSpeaker(ctx)
+            }, 500L)
         }.also { handler.postDelayed(it, CallTiming.POST_ANSWER_GREETING_DELAY_MS) }
     }
 
+    fun wantsSpeaker(): Boolean = (busy && voiceStarted) || IncomingAiAgent.active
+
+    fun onAudioRoutingUpdated(svc: SimInCallService) {
+        if (wantsSpeaker()) {
+            if (svc.callMuted) {
+                try { svc.setMuted(false) } catch (_: Exception) {}
+            }
+            val now = System.currentTimeMillis()
+            if (!svc.isSpeakerActive() && now - lastSpeakerRetryMs > 450L) {
+                lastSpeakerRetryMs = now
+                val ctx = appCtx ?: svc.applicationContext
+                ensureSpeakerRoute(ctx, svc)
+            }
+        }
+        notifyListeners()
+    }
+
     fun assertSpeaker(ctx: Context) {
-        try { inCallService?.setMuted(false) } catch (e: Exception) {}
+        ensureSpeakerRoute(ctx, inCallService)
+    }
+
+    private fun ensureSpeakerRoute(ctx: Context, svc: SimInCallService?) {
+        try { svc?.setMuted(false) } catch (_: Exception) {}
         val am = ctx.getSystemService(AudioManager::class.java)
-        try { am?.isMicrophoneMute = false } catch (e: Exception) {}
-        val call = boundCall
-        val svc = inCallService
-        if (Build.VERSION.SDK_INT >= 34 && call != null && svc != null) {
-            requestSpeakerEndpoint(call, svc)
-        } else if (svc != null) {
-            @Suppress("DEPRECATION")
-            try { svc.setAudioRoute(CallAudioState.ROUTE_SPEAKER) } catch (e: Exception) {}
+        try { am?.isMicrophoneMute = false } catch (_: Exception) {}
+        if (svc != null) {
+            if (Build.VERSION.SDK_INT >= 34) {
+                val switched = requestSpeakerEndpoint(svc)
+                if (!switched) {
+                    @Suppress("DEPRECATION")
+                    try { svc.setAudioRoute(CallAudioState.ROUTE_SPEAKER) } catch (_: Exception) {}
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                try { svc.setAudioRoute(CallAudioState.ROUTE_SPEAKER) } catch (_: Exception) {}
+            }
+            return
         }
         if (Build.VERSION.SDK_INT >= 31 && am != null) {
             try {
                 val speaker = am.availableCommunicationDevices
                     .firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
                 if (speaker != null) am.setCommunicationDevice(speaker)
-            } catch (e: Exception) {}
+            } catch (_: Exception) {}
         } else {
             @Suppress("DEPRECATION")
-            try { am?.isSpeakerphoneOn = true } catch (e: Exception) {}
+            try { am?.isSpeakerphoneOn = true } catch (_: Exception) {}
         }
     }
 
     @TargetApi(34)
-    private fun requestSpeakerEndpoint(call: Call, svc: SimInCallService) {
-        try {
+    private fun requestSpeakerEndpoint(svc: SimInCallService): Boolean {
+        return try {
             val speaker = svc.availableEndpoints
-                .firstOrNull { it.endpointType == CallEndpoint.TYPE_SPEAKER } ?: return
+                .firstOrNull { it.endpointType == CallEndpoint.TYPE_SPEAKER } ?: return false
+            if (svc.currentEndpoint?.endpointType == CallEndpoint.TYPE_SPEAKER) return true
             svc.requestCallEndpointChange(
                 speaker, Executors.newSingleThreadExecutor(),
                 object : OutcomeReceiver<Void, CallEndpointException> {
@@ -580,56 +612,72 @@ object CallEngine {
                     }
                 }
             )
+            true
         } catch (e: Exception) {
             appCtx?.let { AppLog.add(it, "স্পিকার রুট সমস্যা: ${e.message}") }
+            false
         }
+    }
+
+    fun isSpeakerActuallyOn(ctx: Context): Boolean {
+        val svc = inCallService
+        if (svc != null) return svc.isSpeakerActive()
+        val am = ctx.getSystemService(AudioManager::class.java) ?: return false
+        if (Build.VERSION.SDK_INT >= 31) {
+            return am.communicationDevice?.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+        }
+        @Suppress("DEPRECATION")
+        return am.isSpeakerphoneOn
     }
 
     fun setSpeaker(ctx: Context, on: Boolean) {
         val svc = inCallService
-        if (on) { assertSpeaker(ctx); return }
-        if (svc != null && Build.VERSION.SDK_INT < 34) {
-            @Suppress("DEPRECATION")
-            try { svc.setAudioRoute(CallAudioState.ROUTE_EARPIECE) } catch (e: Exception) {}
+        if (on) { ensureSpeakerRoute(ctx, svc); return }
+        if (svc != null) {
+            if (Build.VERSION.SDK_INT >= 34) {
+                val earpiece = svc.availableEndpoints.firstOrNull {
+                    it.endpointType == CallEndpoint.TYPE_EARPIECE
+                }
+                if (earpiece != null) {
+                    try {
+                        svc.requestCallEndpointChange(
+                            earpiece, Executors.newSingleThreadExecutor(),
+                            object : OutcomeReceiver<Void, CallEndpointException> {
+                                override fun onResult(result: Void?) {}
+                                override fun onError(error: CallEndpointException) {}
+                            }
+                        )
+                    } catch (_: Exception) {}
+                } else {
+                    @Suppress("DEPRECATION")
+                    try { svc.setAudioRoute(CallAudioState.ROUTE_EARPIECE) } catch (_: Exception) {}
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                try { svc.setAudioRoute(CallAudioState.ROUTE_EARPIECE) } catch (_: Exception) {}
+            }
+            return
         }
         val am = ctx.getSystemService(AudioManager::class.java)
         if (Build.VERSION.SDK_INT >= 31) {
-            try { am?.clearCommunicationDevice() } catch (e: Exception) {}
+            try { am?.clearCommunicationDevice() } catch (_: Exception) {}
         } else {
             @Suppress("DEPRECATION")
-            try { am?.isSpeakerphoneOn = false } catch (e: Exception) {}
+            try { am?.isSpeakerphoneOn = false } catch (_: Exception) {}
         }
     }
 
     /** নির্দিষ্ট কলের (যেমন ইনকামিং AI কল) জন্য স্পিকার চালু/বন্ধ করে। */
     fun setCallSpeaker(ctx: Context, call: Call?, on: Boolean) {
-        if (!on) { setSpeaker(ctx, false); return }
-        try { inCallService?.setMuted(false) } catch (e: Exception) {}
-        val am = ctx.getSystemService(AudioManager::class.java)
-        try { am?.isMicrophoneMute = false } catch (e: Exception) {}
-        val svc = inCallService
-        if (Build.VERSION.SDK_INT >= 34 && call != null && svc != null) {
-            requestSpeakerEndpoint(call, svc)
-        } else if (svc != null) {
-            @Suppress("DEPRECATION")
-            try { svc.setAudioRoute(CallAudioState.ROUTE_SPEAKER) } catch (e: Exception) {}
-        }
-        if (Build.VERSION.SDK_INT >= 31 && am != null) {
-            try {
-                val speaker = am.availableCommunicationDevices
-                    .firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
-                if (speaker != null) am.setCommunicationDevice(speaker)
-            } catch (e: Exception) {}
-        } else {
-            @Suppress("DEPRECATION")
-            try { am?.isSpeakerphoneOn = true } catch (e: Exception) {}
-        }
+        setSpeaker(ctx, on)
     }
 
-    private fun raiseMediaVolume(ctx: Context) {
+    fun raiseMediaVolume(ctx: Context) {
         val am = ctx.getSystemService(AudioManager::class.java) ?: return
         try {
-            savedMusicVolume = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+            if (savedMusicVolume < 0) {
+                savedMusicVolume = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+            }
             am.setStreamVolume(
                 AudioManager.STREAM_MUSIC,
                 am.getStreamMaxVolume(AudioManager.STREAM_MUSIC), 0

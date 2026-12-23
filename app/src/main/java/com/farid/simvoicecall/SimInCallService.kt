@@ -25,6 +25,13 @@ class SimInCallService : InCallService() {
     /** API 34+ অডিও এন্ডপয়েন্টের তালিকা (স্পিকার বাছতে লাগে)। */
     @Volatile var availableEndpoints: List<android.telecom.CallEndpoint> = emptyList()
         private set
+    @Volatile var currentEndpoint: android.telecom.CallEndpoint? = null
+        private set
+    @Suppress("DEPRECATION")
+    @Volatile var currentAudioRoute: Int = 0
+        private set
+    @Volatile var callMuted: Boolean = false
+        private set
 
     private val actionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -72,6 +79,45 @@ class SimInCallService : InCallService() {
     ) {
         super.onAvailableCallEndpointsChanged(availableEndpoints)
         this.availableEndpoints = availableEndpoints.toList()
+        CallEngine.onAudioRoutingUpdated(this)
+    }
+
+    override fun onCallEndpointChanged(callEndpoint: android.telecom.CallEndpoint) {
+        super.onCallEndpointChanged(callEndpoint)
+        this.currentEndpoint = callEndpoint
+        CallEngine.onAudioRoutingUpdated(this)
+    }
+
+    override fun onMuteStateChanged(isMuted: Boolean) {
+        super.onMuteStateChanged(isMuted)
+        this.callMuted = isMuted
+        if (isMuted && CallEngine.wantsSpeaker()) {
+            try { setMuted(false) } catch (_: Exception) {}
+        }
+        CallEngine.onAudioRoutingUpdated(this)
+    }
+
+    @Suppress("DEPRECATION")
+    @Deprecated("Deprecated in Java")
+    override fun onCallAudioStateChanged(audioState: android.telecom.CallAudioState?) {
+        super.onCallAudioStateChanged(audioState)
+        if (audioState != null) {
+            this.currentAudioRoute = audioState.route
+            this.callMuted = audioState.isMuted
+            if (audioState.isMuted && CallEngine.wantsSpeaker()) {
+                try { setMuted(false) } catch (_: Exception) {}
+            }
+        }
+        CallEngine.onAudioRoutingUpdated(this)
+    }
+
+    fun isSpeakerActive(): Boolean {
+        if (Build.VERSION.SDK_INT >= 34) {
+            val ep = currentEndpoint
+            if (ep != null) return ep.endpointType == android.telecom.CallEndpoint.TYPE_SPEAKER
+        }
+        @Suppress("DEPRECATION")
+        return (currentAudioRoute and android.telecom.CallAudioState.ROUTE_SPEAKER) != 0
     }
 
     override fun onCallAdded(call: Call) {

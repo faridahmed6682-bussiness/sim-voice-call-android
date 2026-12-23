@@ -242,7 +242,7 @@ class AutoCallService : Service() {
                 displayName = entry.name.ifBlank { entry.phone },
                 voice = voice,
                 repeat = Prefs.getInt(this, Prefs.REPEAT, 2),
-                boost = Prefs.getBool(this, Prefs.BOOST, false),
+                boost = Prefs.getBool(this, Prefs.BOOST, true),
                 tag = if (isFollowUp) "followup" else "bulk"
             ) { outcome ->
                 handler.post { onBulkResult(entry, outcome) }
@@ -389,7 +389,7 @@ class AutoCallService : Service() {
                 displayName = order.customerName.ifBlank { order.phone },
                 voice = voice,
                 repeat = Prefs.getInt(this, Prefs.REPEAT, 2),
-                boost = Prefs.getBool(this, Prefs.BOOST, false),
+                boost = Prefs.getBool(this, Prefs.BOOST, true),
                 tag = "server"
             ) { outcome ->
                 handler.post {

@@ -4,7 +4,6 @@ import android.app.Activity
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -35,7 +34,6 @@ class InCallActivity : Activity() {
     private lateinit var answerBtn: Button
     private lateinit var speakerBtn: Button
     private val handler = Handler(Looper.getMainLooper())
-    private var speakerOn = true
     private val listener: () -> Unit = { handler.post { refresh() } }
     private val ticker = object : Runnable {
         override fun run() {
@@ -228,8 +226,8 @@ class InCallActivity : Activity() {
         })
 
         speakerBtn = pillButton("🔊  স্পিকার: চালু", "#26FFFFFF", "#38FFFFFF") {
-            speakerOn = !speakerOn
-            CallEngine.setCallSpeaker(this, CallEngine.currentCall, speakerOn)
+            val targetOn = !CallEngine.isSpeakerActuallyOn(this)
+            CallEngine.setCallSpeaker(this, CallEngine.currentCall, targetOn)
             refresh()
         }
         aiAnswerBtn = pillButton("🤖  Gemini দিয়ে উত্তর দিন", "#0D9488", "#0F766E") {
@@ -404,9 +402,7 @@ class InCallActivity : Activity() {
             pad.visibility = View.VISIBLE
         }
 
-        val am = getSystemService(AudioManager::class.java)
-        @Suppress("DEPRECATION")
-        val spk = speakerOn || (am?.isSpeakerphoneOn == true)
+        val spk = CallEngine.isSpeakerActuallyOn(this)
         speakerBtn.text = if (spk) "🔊  স্পিকার: চালু" else "🔈  স্পিকার: বন্ধ"
         if (call.state == Call.STATE_DISCONNECTED) {
             handler.postDelayed({ if (!isFinishing) finish() }, 800)

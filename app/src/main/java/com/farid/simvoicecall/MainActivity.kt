@@ -878,7 +878,7 @@ class MainActivity : Activity() {
             Prefs.getInt(this, Prefs.REPEAT, 2) - 1) { pos ->
             Prefs.putInt(this, Prefs.REPEAT, pos + 1)
         }
-        check(voiceModeCard, "ভলিউম বুস্ট (+7dB)", Prefs.BOOST, false)
+        check(voiceModeCard, "ভলিউম বুস্ট (+7dB)", Prefs.BOOST, true)
 
         val recCard = cardIcon(
             tabVoice, "🎙",
@@ -2652,7 +2652,7 @@ class MainActivity : Activity() {
         }
         if (text.length > 600) { toast("লেখা বেশি লম্বা (সর্বোচ্চ ৬০০ অক্ষর)"); return }
         val voice = currentVoice(Scripts.render(text, name = ""))
-        VoicePlayer.playPreview(this, voice, Prefs.getBool(this, Prefs.BOOST, false),
+        VoicePlayer.playPreview(this, voice, Prefs.getBool(this, Prefs.BOOST, true),
             done = { toast("প্রিভিউ শেষ") },
             error = { toast(it) })
     }
@@ -2675,7 +2675,7 @@ class MainActivity : Activity() {
                 displayName = phone,
                 voice = currentVoice(Scripts.render(manualMessage.text.toString(), name = "")),
                 repeat = Prefs.getInt(this, Prefs.REPEAT, 2),
-                boost = Prefs.getBool(this, Prefs.BOOST, false),
+                boost = Prefs.getBool(this, Prefs.BOOST, true),
                 tag = "manual"
             ) { outcome ->
                 handler.post {
@@ -2820,7 +2820,7 @@ class MainActivity : Activity() {
             btn(row, "▶ শুনুন", UiKit.BtnStyle.OUTLINE, weight = 1f) {
                 VoicePlayer.playPreview(this,
                     VoiceSource.Rec(Recordings.file(this, rec), rec.name),
-                    Prefs.getBool(this, Prefs.BOOST, false),
+                    Prefs.getBool(this, Prefs.BOOST, true),
                     done = {}, error = { toast(it) })
             }
             btn(row, if (isSelected) "বাছা আছে" else "ব্যবহার",

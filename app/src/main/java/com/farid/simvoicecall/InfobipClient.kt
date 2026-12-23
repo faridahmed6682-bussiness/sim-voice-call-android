@@ -26,6 +26,32 @@ object InfobipClient {
         val audioFileUrl: String = ""
     )
 
+    data class BulkRecipient(
+        val name: String,
+        val phone: String,
+        val note: String = ""
+    )
+
+    data class BulkItemResult(
+        val to: String,
+        val originalPhone: String,
+        val ok: Boolean,
+        val messageId: String,
+        val statusName: String,
+        val description: String
+    )
+
+    data class BulkCampaignResult(
+        val bulkId: String,
+        val audioFileUrl: String,
+        val sentCount: Int,
+        val rejectedCount: Int,
+        val skippedInvalid: Int,
+        val skippedDnc: Int,
+        val cancelled: Boolean,
+        val results: List<BulkItemResult>
+    )
+
     data class HttpResp(val code: Int, val body: String)
 
     fun interface HttpTransport {
@@ -71,6 +97,7 @@ object InfobipClient {
     const val DEFAULT_VALIDITY_PERIOD_MIN = 30
     const val DEFAULT_RETRY_PERIOD_MIN = 2
     const val DEFAULT_RETRY_MAX_COUNT = 4
+    const val BULK_BATCH_SIZE = 50
 
     val SUPPORTED_AUDIO_EXTS = setOf("wav", "mp3", "m4a", "aac", "aiff", "ogg", "wma")
 
@@ -589,6 +616,261 @@ object InfobipClient {
             audioFileUrl = uploadedUrl,
             retryConfig = retryConfig,
             transport = transport
+        )
+    }
+
+    /** একাধিক গ্রাহকের জন্য `POST /tts/3/advanced` bulk payload বানায় (`audioFileUrl` অথবা `{name}` TTS)। */
+    fun buildBulkVoicePayload(
+        from: String,
+        recipients: List<BulkRecipient>,
+        textTemplate: String,
+        language: String = "bn",
+        audioFileUrl: String = "",
+        retryConfig: CallRetryConfig = CallRetryConfig(),
+        bulkId: String = "svc-${System.currentTimeMillis()}"
+    ): String {
+        if (recipients.isEmpty()) {
+            throw InfobipError(400, "বাল্ক পাঠানোর জন্য কোনো বৈধ নম্বর নেই")
+        }
+        val cleanFrom = normalizeOptionalFrom(from)
+            ?: throw InfobipError(400, "From নম্বর ঠিক নয় (ঐচ্ছিক — খালি রাখতে পারেন)")
+        val cleanAudio = audioFileUrl.trim()
+        if (cleanAudio.isNotEmpty() && !isValidPublicAudioUrl(cleanAudio)) {
+            throw InfobipError(400, "Audio URL অবশ্যই বৈধ পাবলিক https:// লিংক হতে হবে")
+        }
+        val cleanTemplate = textTemplate.trim()
+        if (cleanAudio.isEmpty() && cleanTemplate.isEmpty()) {
+            throw InfobipError(400, "মেসেজ লিখুন অথবা ভয়েস ফাইল/Audio URL দিন")
+        }
+        val normLang = normalizeLanguage(language)
+        val messages = recipients.map { r ->
+            val validTo = normalizeBdMobile(r.phone)
+                ?: throw InfobipError(400, "বাল্ক লিস্টে অবৈধ বাংলাদেশি নম্বর পাওয়া গেছে")
+            val msg = linkedMapOf<String, Any?>(
+                "destinations" to listOf(linkedMapOf<String, Any?>("to" to validTo))
+            )
+            if (cleanFrom.isNotEmpty()) {
+                msg["from"] = cleanFrom
+            }
+            if (cleanAudio.isNotEmpty()) {
+                msg["audioFileUrl"] = cleanAudio
+            } else {
+                val rendered = Scripts.render(cleanTemplate, name = r.name, number = validTo).trim()
+                msg["text"] = rendered.ifEmpty { cleanTemplate }
+                msg["language"] = normLang
+            }
+            msg["ringTimeout"] = retryConfig.ringTimeoutSec.coerceIn(10, 60)
+            msg["validityPeriod"] = retryConfig.validityPeriodMin.coerceIn(1, 2880)
+            if (retryConfig.retryEnabled) {
+                val minP = retryConfig.retryMinPeriodMin.coerceAtLeast(1)
+                val maxP = retryConfig.retryMaxPeriodMin.coerceAtLeast(minP)
+                msg["retry"] = linkedMapOf<String, Any?>(
+                    "minPeriod" to minP,
+                    "maxPeriod" to maxP,
+                    "maxCount" to retryConfig.retryMaxCount.coerceIn(1, 4)
+                )
+            }
+            msg
+        }
+        return MiniJson.stringify(
+            linkedMapOf<String, Any?>(
+                "bulkId" to bulkId,
+                "messages" to messages
+            )
+        )
+    }
+
+    /** বাল্ক `POST /tts/3/advanced` রেসপন্স প্রতিটি গ্রাহক ধরে আলাদাভাবে যাচাই করে। */
+    fun parseBulkResponse(
+        code: Int,
+        body: String,
+        batch: List<Pair<BulkRecipient, String>>,
+        secretToRedact: String = ""
+    ): List<BulkItemResult> {
+        val root = try { MiniJson.parse(body) as? Map<*, *> } catch (_: Exception) { null }
+        if (code !in 200..299) {
+            val reqErr = root?.get("requestError") as? Map<*, *>
+            val svcEx = reqErr?.get("serviceException") as? Map<*, *>
+            val baseText = svcEx?.get("text")?.toString().orEmpty()
+            val valErrors = svcEx?.get("validationErrors") as? Map<*, *>
+            val valSummary = valErrors?.entries?.joinToString("; ") { (k, v) ->
+                val vText = (v as? List<*>)?.joinToString(", ") ?: v?.toString().orEmpty()
+                "$k: $vText"
+            }.orEmpty()
+            val combined = listOf(baseText, valSummary).filter { it.isNotBlank() }.joinToString(" — ")
+            val detail = sanitizeErrorDetail(
+                if (combined.isNotBlank()) combined else body.take(600),
+                secretToRedact
+            )
+            throw InfobipError(code, friendlyError(code, detail))
+        }
+        val messages = root?.get("messages") as? List<*>
+        if (messages.isNullOrEmpty()) {
+            throw InfobipError(code, "HTTP $code: Infobip থেকে কোনো message status পাওয়া যায়নি")
+        }
+        return batch.mapIndexed { idx, (rec, normTo) ->
+            val msgMap = (messages.getOrNull(idx) as? Map<*, *>)
+                ?: messages.firstOrNull { (it as? Map<*, *>)?.get("to")?.toString() == normTo } as? Map<*, *>
+            if (msgMap == null) {
+                BulkItemResult(
+                    to = normTo,
+                    originalPhone = rec.phone,
+                    ok = false,
+                    messageId = "",
+                    statusName = "MISSING_STATUS",
+                    description = "HTTP $code: এই নম্বরের কোনো status পাওয়া যায়নি"
+                )
+            } else {
+                val status = msgMap["status"] as? Map<*, *>
+                val msgId = msgMap["messageId"]?.toString().orEmpty()
+                val groupName = status?.get("groupName")?.toString().orEmpty().uppercase()
+                val statusName = status?.get("name")?.toString().orEmpty().ifBlank { "ACCEPTED" }
+                val desc = sanitizeErrorDetail(
+                    status?.get("description")?.toString().orEmpty(),
+                    secretToRedact
+                ).ifBlank { "কল গ্রহণ করা হয়েছে" }
+                val upperName = statusName.uppercase()
+                val isRejected = groupName in REJECTED_GROUPS ||
+                    upperName.startsWith("REJECTED") ||
+                    upperName.startsWith("UNDELIVERABLE") ||
+                    upperName.startsWith("EXPIRED")
+                BulkItemResult(
+                    to = normTo,
+                    originalPhone = rec.phone,
+                    ok = !isRejected,
+                    messageId = msgId,
+                    statusName = statusName,
+                    description = desc
+                )
+            }
+        }
+    }
+
+    /**
+     * কিউয়ের একাধিক নম্বরে Infobip ডিজিটাল বাল্ক কল পাঠায়।
+     * - সেভ করা ভয়েস ফাইল হলে একবারই আপলোড + HEAD যাচাই করে সব ব্যাচে একই URL ব্যবহার করে।
+     * - DNC, ডুপ্লিকেট ও অবৈধ নম্বর আগেই বাদ দেয়।
+     * - Infobip API key কখনো আপলোড হোস্টে বা লগে যায় না।
+     */
+    fun sendBulkVoiceCampaign(
+        baseUrlRaw: String,
+        apiKey: String,
+        fromRaw: String,
+        recipients: List<BulkRecipient>,
+        textTemplate: String = "",
+        language: String = "bn",
+        audioFile: File? = null,
+        audioFileUrl: String = "",
+        dncNumbers: Set<String> = emptySet(),
+        retryConfig: CallRetryConfig = CallRetryConfig(),
+        batchSize: Int = BULK_BATCH_SIZE,
+        bulkId: String = "svc-${System.currentTimeMillis()}",
+        uploader: TempAudioUploader = defaultTempAudioUploader,
+        transport: HttpTransport = defaultTransport,
+        shouldStop: () -> Boolean = { false },
+        onProgress: (String) -> Unit = {}
+    ): BulkCampaignResult {
+        val base = normalizeBaseUrl(baseUrlRaw)
+            ?: throw InfobipError(400, "ভুল Base URL — শুধু https://xxxx.api.infobip.com অনুমোদিত")
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isEmpty()) {
+            throw InfobipError(401, "আগে Infobip API key বসান বা পেস্ট করুন")
+        }
+        val cleanFrom = normalizeOptionalFrom(fromRaw)
+            ?: throw InfobipError(400, "From নম্বর ঠিক নয় — ট্রায়ালে From খালি রাখুন অথবা ৬–১৫ সংখ্যার বৈধ নম্বর দিন")
+        val cleanDirectUrl = audioFileUrl.trim()
+        if (audioFile == null && cleanDirectUrl.isNotEmpty() && !isValidPublicAudioUrl(cleanDirectUrl)) {
+            throw InfobipError(400, "Audio URL অবশ্যই বৈধ পাবলিক https:// লিংক হতে হবে")
+        }
+        val cleanTemplate = textTemplate.trim()
+        if (audioFile == null && cleanDirectUrl.isEmpty() && cleanTemplate.isEmpty()) {
+            throw InfobipError(400, "মেসেজ লিখুন অথবা ভয়েস ফাইল/Audio URL দিন")
+        }
+        if (audioFile != null) {
+            validateAudioFile(audioFile)
+        }
+
+        val dncNormalized = dncNumbers.mapNotNull { normalizeBdMobile(it) }.toSet()
+        val seen = HashSet<String>()
+        val validBatchItems = ArrayList<Pair<BulkRecipient, String>>()
+        var skippedInvalid = 0
+        var skippedDnc = 0
+        for (r in recipients) {
+            val norm = normalizeBdMobile(r.phone)
+            if (norm == null) {
+                skippedInvalid++
+                continue
+            }
+            if (norm in dncNormalized) {
+                skippedDnc++
+                continue
+            }
+            if (!seen.add(norm)) continue
+            validBatchItems.add(r to norm)
+        }
+        if (validBatchItems.isEmpty()) {
+            throw InfobipError(400, "কিউতে পাঠানোর মতো কোনো বৈধ নম্বর নেই (ভুল: $skippedInvalid, DNC বাদ: $skippedDnc)")
+        }
+
+        var resolvedAudioUrl = cleanDirectUrl
+        if (audioFile != null) {
+            val unguessableName = generateUnguessableFileName(audioFile.name)
+            val mime = audioMimeType(audioFile.name)
+            onProgress("বাল্ক ১/২: ভয়েস ফাইল একবার আপলোড হচ্ছে (১ ঘণ্টা পর অটো-ডিলিট)…")
+            val uploaded = try {
+                uploader.uploadAndGetPublicUrl(audioFile, unguessableName, mime).trim()
+            } catch (e: InfobipError) {
+                throw e
+            } catch (e: Exception) {
+                throw InfobipError(502, "অডিও আপলোড ব্যর্থ: ${sanitizeErrorDetail(e.message ?: "নেটওয়ার্ক সমস্যা", cleanKey)}")
+            }
+            if (!isValidPublicAudioUrl(uploaded)) {
+                throw InfobipError(502, "আপলোড হোস্ট থেকে বৈধ পাবলিক https:// লিংক পাওয়া যায়নি")
+            }
+            if (!uploader.verifyHeadOk(uploaded)) {
+                throw InfobipError(502, "আপলোড হওয়া অডিও লিংকটি সরাসরি খোলা যায়নি (HEAD চেক ব্যর্থ)")
+            }
+            resolvedAudioUrl = uploaded
+        }
+
+        val safeBatchSize = batchSize.coerceIn(1, BULK_BATCH_SIZE)
+        val batches = validBatchItems.chunked(safeBatchSize)
+        val allResults = ArrayList<BulkItemResult>(validBatchItems.size)
+        var cancelled = false
+        for ((bi, batch) in batches.withIndex()) {
+            if (shouldStop()) {
+                cancelled = true
+                break
+            }
+            onProgress("ব্যাচ ${bi + 1}/${batches.size} পাঠানো হচ্ছে (${batch.size}টি নম্বর)…")
+            val batchRecipients = batch.map { it.first }
+            val payload = buildBulkVoicePayload(
+                from = cleanFrom,
+                recipients = batchRecipients,
+                textTemplate = cleanTemplate,
+                language = language,
+                audioFileUrl = resolvedAudioUrl,
+                retryConfig = retryConfig,
+                bulkId = "$bulkId-b${bi + 1}"
+            )
+            val resp = transport.postJson(
+                url = "$base/tts/3/advanced",
+                authHeader = "App $cleanKey",
+                body = payload
+            )
+            allResults.addAll(parseBulkResponse(resp.code, resp.body, batch, cleanKey))
+        }
+        val sentCount = allResults.count { it.ok }
+        val rejectedCount = allResults.count { !it.ok }
+        return BulkCampaignResult(
+            bulkId = bulkId,
+            audioFileUrl = resolvedAudioUrl,
+            sentCount = sentCount,
+            rejectedCount = rejectedCount,
+            skippedInvalid = skippedInvalid,
+            skippedDnc = skippedDnc,
+            cancelled = cancelled,
+            results = allResults
         )
     }
 }

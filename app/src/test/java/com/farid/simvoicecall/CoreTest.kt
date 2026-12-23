@@ -826,4 +826,135 @@ class CoreTest {
             tmpDir.deleteRecursively()
         }
     }
+
+    @Test fun infobipBulkCampaignIntegration() {
+        val tmpDir = java.io.File.createTempFile("ibbulk", "dir").apply {
+            delete()
+            mkdirs()
+        }
+        try {
+            val m4aFile = java.io.File(tmpDir, "campaign_clip.m4a").apply {
+                writeBytes(ByteArray(320) { 3 })
+            }
+            val fakeKey = "dummy-bulk-infobip-secret-123"
+            var uploadCount = 0
+            var headCount = 0
+            val capturedBodies = mutableListOf<String>()
+
+            val uploader = object : InfobipClient.TempAudioUploader {
+                override fun uploadAndGetPublicUrl(
+                    file: java.io.File,
+                    unguessableName: String,
+                    mimeType: String
+                ): String {
+                    uploadCount++
+                    assertTrue(!unguessableName.contains("campaign_clip"))
+                    return "https://litterbox.catbox.moe/bulkclip99.m4a"
+                }
+
+                override fun verifyHeadOk(publicUrl: String): Boolean {
+                    headCount++
+                    return true
+                }
+            }
+
+            var batchNo = 0
+            val transport = InfobipClient.HttpTransport { url, auth, body ->
+                batchNo++
+                assertEquals("https://4kp1l8.api.infobip.com/tts/3/advanced", url)
+                assertEquals("App $fakeKey", auth)
+                capturedBodies.add(body)
+                if (batchNo == 1) {
+                    // Partial rejection inside 2xx response
+                    InfobipClient.HttpResp(
+                        200,
+                        """{"messages":[
+                            {"to":"8801711111111","messageId":"m-1","status":{"groupName":"PENDING","name":"PENDING_ACCEPTED","description":"Accepted"}},
+                            {"to":"8801822222222","messageId":"m-2","status":{"groupName":"REJECTED","name":"REJECTED_DESTINATION","description":"Not verified"}}
+                        ]}"""
+                    )
+                } else {
+                    InfobipClient.HttpResp(
+                        200,
+                        """{"messages":[
+                            {"to":"8801933333333","messageId":"m-3","status":{"groupName":"PENDING","name":"PENDING_ACCEPTED","description":"Accepted"}}
+                        ]}"""
+                    )
+                }
+            }
+
+            val recipients = listOf(
+                InfobipClient.BulkRecipient("রহিম", "01711111111"),
+                InfobipClient.BulkRecipient("রহিম-ডুপ", "+8801711111111"), // duplicate -> skipped
+                InfobipClient.BulkRecipient("ব্লকড", "01600000000"),       // DNC -> skipped
+                InfobipClient.BulkRecipient("ভুল", "12345"),                // invalid -> skipped
+                InfobipClient.BulkRecipient("করিম", "০১৮২২২২২২২২"),        // Bangla digits -> valid (rejected by mock)
+                InfobipClient.BulkRecipient("সালমা", "8801933333333")       // batch 2 -> valid
+            )
+            val bulkRes = InfobipClient.sendBulkVoiceCampaign(
+                baseUrlRaw = "4kp1l8.api.infobip.com",
+                apiKey = fakeKey,
+                fromRaw = "",
+                recipients = recipients,
+                audioFile = m4aFile,
+                dncNumbers = setOf("+8801600000000"),
+                retryConfig = InfobipClient.CallRetryConfig(retryEnabled = true),
+                batchSize = 2,
+                bulkId = "cmp-test",
+                uploader = uploader,
+                transport = transport
+            )
+            assertEquals(1, uploadCount) // uploaded ONCE and reused across both batches!
+            assertEquals(1, headCount)
+            assertEquals(2, capturedBodies.size)
+            assertEquals(2, bulkRes.sentCount)
+            assertEquals(1, bulkRes.rejectedCount)
+            assertEquals(1, bulkRes.skippedInvalid)
+            assertEquals(1, bulkRes.skippedDnc)
+            assertTrue(!bulkRes.cancelled)
+            assertEquals("https://litterbox.catbox.moe/bulkclip99.m4a", bulkRes.audioFileUrl)
+
+            val b1 = MiniJson.parse(capturedBodies[0]) as Map<*, *>
+            assertEquals("cmp-test-b1", b1["bulkId"])
+            val m1 = (b1["messages"] as List<*>)[0] as Map<*, *>
+            assertEquals("https://litterbox.catbox.moe/bulkclip99.m4a", m1["audioFileUrl"])
+            assertTrue(!m1.containsKey("voice"))
+            assertTrue(!m1.containsKey("from"))
+            assertEquals(4, ((m1["retry"] as Map<*, *>)["maxCount"] as Number).toInt())
+
+            // Personalized TTS bulk mode + cancellation after 1st batch
+            val ttsBodies = mutableListOf<String>()
+            var stopNow = false
+            val ttsRes = InfobipClient.sendBulkVoiceCampaign(
+                baseUrlRaw = "https://4kp1l8.api.infobip.com",
+                apiKey = fakeKey,
+                fromRaw = "",
+                recipients = listOf(
+                    InfobipClient.BulkRecipient("আলী", "01711111111"),
+                    InfobipClient.BulkRecipient("মিনা", "01822222222")
+                ),
+                textTemplate = "আসসালামু আলাইকুম {name}",
+                language = "bn-BD",
+                batchSize = 1,
+                transport = InfobipClient.HttpTransport { _, _, body ->
+                    ttsBodies.add(body)
+                    stopNow = true
+                    InfobipClient.HttpResp(
+                        200,
+                        """{"messages":[{"to":"8801711111111","messageId":"t-1","status":{"groupName":"PENDING","name":"PENDING_ACCEPTED","description":"Accepted"}}]}"""
+                    )
+                },
+                shouldStop = { stopNow }
+            )
+            assertTrue(ttsRes.cancelled)
+            assertEquals(1, ttsBodies.size)
+            assertEquals(1, ttsRes.sentCount)
+            val tm0 = ((MiniJson.parse(ttsBodies[0]) as Map<*, *>)["messages"] as List<*>)[0] as Map<*, *>
+            assertEquals("bn", tm0["language"])
+            assertTrue(tm0["text"].toString().contains("আলী"))
+            assertTrue(!tm0.containsKey("voice"))
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
 }

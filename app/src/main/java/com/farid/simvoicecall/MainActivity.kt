@@ -169,7 +169,14 @@ class MainActivity : Activity() {
     private lateinit var infobipTestBtn: Button
     private lateinit var infobipVoiceSpinner: Spinner
     private lateinit var infobipUploadSendBtn: Button
+    private lateinit var infobipQueueStatusText: TextView
+    private lateinit var infobipBulkAudioBtn: Button
+    private lateinit var infobipBulkTtsBtn: Button
+    private lateinit var infobipBulkStopBtn: Button
+    private lateinit var serverFetchToQueueBtn: Button
     private var infobipVoiceItems: List<Recording> = emptyList()
+    @Volatile private var infobipBulkRunning = false
+    @Volatile private var infobipBulkStopFlag = false
     private var elevenVoices: List<ElevenLabsClient.VoiceItem> = emptyList()
     private var elevenSpinnerReady = false
     private var geminiTextModels: List<String> = GeminiClient.FALLBACK_TEXT_MODELS
@@ -441,6 +448,7 @@ class MainActivity : Activity() {
             SubPage.SERVER_MODE -> {
                 Prefs.clearLegacyInfobipCallsConfig(this)
                 refreshInfobipVoices()
+                refreshInfobipQueueStatus()
             }
             else -> {}
         }
@@ -1617,6 +1625,13 @@ class MainActivity : Activity() {
             AutoCallService.sendAction(this, AutoCallService.ACTION_STOP)
         }
         btn(serverCard, "শেষ অর্ডার ম্যানুয়াল কনফার্ম", UiKit.BtnStyle.OUTLINE) { manualConfirm() }
+        serverFetchToQueueBtn = btn(
+            serverCard,
+            "📥 সার্ভারের অর্ডার কিউতে আনুন (pending + no_response)",
+            UiKit.BtnStyle.TONAL
+        ) {
+            fetchServerOrdersToQueue()
+        }
 
         val infobipCard = cardVecIcon(
             subContents.getValue(SubPage.SERVER_MODE), R.drawable.ic_voice,
@@ -2001,6 +2016,52 @@ class MainActivity : Activity() {
             }.start()
         }
         refreshInfobipVoices()
+
+        UiKit.divider(this, infobipCard)
+        label(infobipCard, "📦 বাল্ক ক্যাম্পেইন সিস্টেম (সার্ভার কিউ / CSV):", 13f, UiKit.TEXT_PRIMARY)
+        infobipQueueStatusText = label(infobipCard, "কিউ লোড হচ্ছে…", 12f, UiKit.TEXT_MUTED)
+        val ibBulkImpRow = UiKit.buttonRow(this, infobipCard)
+        btn(ibBulkImpRow, "📥 CSV/TXT ইমপোর্ট", UiKit.BtnStyle.OUTLINE, weight = 1f) {
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                type = "*/*"
+                putExtra(
+                    Intent.EXTRA_MIME_TYPES,
+                    arrayOf("text/csv", "text/plain", "text/comma-separated-values")
+                )
+                addCategory(Intent.CATEGORY_OPENABLE)
+            }
+            startActivityForResult(intent, REQ_IMPORT_FILE)
+        }
+        btn(ibBulkImpRow, "↻ কিউ রিফ্রেশ", UiKit.BtnStyle.OUTLINE, weight = 0.8f) {
+            refreshInfobipQueueStatus()
+            toast("কিউ স্ট্যাটাস আপডেট হয়েছে")
+        }
+        infobipBulkAudioBtn = btn(
+            infobipCard,
+            "📢 কিউয়ের সব নম্বরে বাছাই করা ভয়েস পাঠান (বাল্ক audioFileUrl)",
+            UiKit.BtnStyle.PRIMARY
+        ) {
+            launchInfobipBulkCampaign(useRecordedVoice = true)
+        }
+        infobipBulkTtsBtn = btn(
+            infobipCard,
+            "📨 কিউয়ের সব নম্বরে TTS মেসেজ পাঠান (বাল্ক)",
+            UiKit.BtnStyle.TONAL
+        ) {
+            launchInfobipBulkCampaign(useRecordedVoice = false)
+        }
+        infobipBulkStopBtn = btn(
+            infobipCard,
+            "⏹ বাল্ক থামান",
+            UiKit.BtnStyle.DANGER_SOFT
+        ) {
+            if (infobipBulkRunning) {
+                infobipBulkStopFlag = true
+                infobipBulkStopBtn.isEnabled = false
+                toast("চলতি ব্যাচ শেষ হলে বাল্ক থামবে…")
+            }
+        }.apply { isEnabled = false }
+        refreshInfobipQueueStatus()
 
         val geminiCard = cardVecIcon(
             subContents.getValue(SubPage.GEMINI_KEYS), R.drawable.ic_ai,
@@ -3004,6 +3065,7 @@ class MainActivity : Activity() {
     }
 
     private fun refreshProgress() {
+        if (::infobipQueueStatusText.isInitialized) refreshInfobipQueueStatus()
         if (!::progressText.isInitialized) return
         val entries = QueueStore.load(this)
         val st = QueueStats.of(entries)
@@ -3536,6 +3598,261 @@ class MainActivity : Activity() {
         val selectedId = Prefs.getString(this, Prefs.RECORDING_ID, "")
         val idx = items.indexOfFirst { it.id == selectedId }
         if (idx >= 0) infobipVoiceSpinner.setSelection(idx)
+    }
+
+    private fun refreshInfobipQueueStatus() {
+        if (!::infobipQueueStatusText.isInitialized) return
+        val entries = QueueStore.load(this)
+        val pending = entries.filter { it.status == EntryStatus.PENDING }
+        val dncSet = DncStore.load(this).mapNotNull { InfobipClient.normalizeBdMobile(it) }.toSet()
+        val eligible = pending.count {
+            val n = InfobipClient.normalizeBdMobile(it.phone)
+            n != null && n !in dncSet
+        }
+        val rejected = entries.count { it.status == EntryStatus.FAILED || it.status == EntryStatus.REJECTED }
+        infobipQueueStatusText.text =
+            "মোট কিউ: ${entries.size}টি · অপেক্ষমাণ: ${pending.size}টি · Infobip-এর জন্য বৈধ (DNC বাদ): ${eligible}টি · ব্যর্থ: ${rejected}টি"
+    }
+
+    private fun fetchServerOrdersToQueue() {
+        if (queueEditBlocked()) return
+        val base = serverUrlField.text.toString().trim()
+        ServerClient.validateBase(base)?.let { toast(it); return }
+        val key = SecureStore.apiKey(this)
+        if (key.isEmpty()) { toast("আগে সার্ভার API key সেভ করুন"); return }
+        serverFetchToQueueBtn.isEnabled = false
+        serverFetchToQueueBtn.text = "⏳ সার্ভার থেকে অর্ডার আনা হচ্ছে…"
+        Thread {
+            try {
+                val pending = ServerClient.fetchOrders(base, key, "pending")
+                val noResp = ServerClient.fetchOrders(base, key, "no_response")
+                val combined = pending + noResp
+                val entries = QueueStore.load(this)
+                val existing = entries.map { it.phone }.toSet()
+                val dncNorm = DncStore.load(this).mapNotNull { InfobipClient.normalizeBdMobile(it) }.toSet()
+                val seen = HashSet(existing)
+                var added = 0
+                var duplicates = 0
+                var dncSkipped = 0
+                var invalid = 0
+                for (o in combined) {
+                    val ok = BdPhone.validate(o.phone) as? PhoneResult.Ok
+                    if (ok == null) { invalid++; continue }
+                    val norm = InfobipClient.normalizeBdMobile(ok.e164)
+                    if (norm != null && norm in dncNorm) { dncSkipped++; continue }
+                    if (!seen.add(ok.e164)) { duplicates++; continue }
+                    entries.add(
+                        QueueEntry(
+                            name = o.customerName,
+                            phone = ok.e164,
+                            note = "অর্ডার #${o.id} · ${o.product} · ৳${o.total.toInt()}"
+                        )
+                    )
+                    added++
+                }
+                if (added > 0) QueueStore.save(this)
+                val msg = "সার্ভার ইমপোর্ট: যোগ ${added}টি · ডুপ্লিকেট ${duplicates}টি · DNC বাদ ${dncSkipped}টি · ভুল ${invalid}টি"
+                AppLog.add(this, msg)
+                handler.post {
+                    serverFetchToQueueBtn.isEnabled = true
+                    serverFetchToQueueBtn.text = "📥 সার্ভারের অর্ডার কিউতে আনুন (pending + no_response)"
+                    refreshProgress()
+                    refreshInfobipQueueStatus()
+                    toast(msg)
+                }
+            } catch (e: Exception) {
+                val safeErr = InfobipClient.sanitizeErrorDetail(e.message ?: "সার্ভার এরর", key)
+                AppLog.add(this, "সার্ভার অর্ডার ইমপোর্ট ব্যর্থ: $safeErr")
+                handler.post {
+                    serverFetchToQueueBtn.isEnabled = true
+                    serverFetchToQueueBtn.text = "📥 সার্ভারের অর্ডার কিউতে আনুন (pending + no_response)"
+                    toast("সার্ভার এরর: $safeErr")
+                }
+            }
+        }.start()
+    }
+
+    private fun setInfobipControlsEnabled(enabled: Boolean, bulkActive: Boolean = false) {
+        if (::infobipTestBtn.isInitialized) infobipTestBtn.isEnabled = enabled
+        if (::infobipUploadSendBtn.isInitialized) infobipUploadSendBtn.isEnabled = enabled
+        if (::infobipBulkAudioBtn.isInitialized) infobipBulkAudioBtn.isEnabled = enabled
+        if (::infobipBulkTtsBtn.isInitialized) infobipBulkTtsBtn.isEnabled = enabled
+        if (::infobipBulkStopBtn.isInitialized) infobipBulkStopBtn.isEnabled = bulkActive
+    }
+
+    private fun launchInfobipBulkCampaign(useRecordedVoice: Boolean) {
+        if (infobipBulkRunning) { toast("আরেকটি বাল্ক ক্যাম্পেইন চলছে"); return }
+        val entries = QueueStore.load(this)
+        val pendingEntries = entries.filter { it.status == EntryStatus.PENDING }
+        if (pendingEntries.isEmpty()) {
+            toast("কিউতে কোনো অপেক্ষমাণ (PENDING) নম্বর নেই — CSV ইমপোর্ট বা সার্ভার থেকে অর্ডার আনুন")
+            return
+        }
+
+        val selectedRec = if (useRecordedVoice) {
+            infobipVoiceItems.getOrNull(infobipVoiceSpinner.selectedItemPosition)
+        } else null
+        if (useRecordedVoice && selectedRec == null) {
+            toast("আগে ভয়েস ট্যাবে একটি রেকর্ডিং বা AI ভয়েস তৈরি করুন")
+            return
+        }
+        val audioFile = selectedRec?.let { Recordings.file(this, it) }
+
+        val baseInput = infobipBaseUrlField.text.toString().trim()
+        val typedKey = infobipApiKeyField.text.toString().trim()
+        val candidateKey = if (typedKey.isNotEmpty()) typedKey else SecureStore.infobipKey(this)
+        val fromRaw = infobipFromField.text.toString().trim()
+        val msgTemplate = infobipMsgField.text.toString().trim()
+        val lang = InfobipClient.normalizeLanguage(
+            InfobipClient.LANGUAGES.getOrNull(infobipLangSpinner.selectedItemPosition)?.first
+                ?: Prefs.getString(this, Prefs.INFOBIP_LANG, "bn")
+        )
+        val retryEnabled = Prefs.getBool(this, Prefs.INFOBIP_RETRY_ENABLED, false)
+
+        // Validate base URL, key, optional From, and audio/text BEFORE saving or confirming
+        val req = try {
+            val r = InfobipClient.validateRequest(
+                baseUrlRaw = baseInput,
+                apiKeyRaw = candidateKey,
+                fromRaw = fromRaw,
+                toRaw = "8801712345678",
+                textRaw = if (useRecordedVoice) "audio-file" else msgTemplate,
+                languageRaw = lang,
+                audioFileUrlRaw = ""
+            )
+            if (audioFile != null) InfobipClient.validateAudioFile(audioFile)
+            r
+        } catch (e: Exception) {
+            val errMsg = "❌ ${e.message ?: "তথ্য সঠিক নয়"}"
+            infobipResultText.visibility = View.VISIBLE
+            infobipResultText.setTextColor(UiKit.WARN_TEXT)
+            infobipResultText.text = errMsg
+            toast(e.message ?: "তথ্য সঠিক নয়")
+            return
+        }
+
+        val dncSet = DncStore.load(this)
+        val dncNorm = dncSet.mapNotNull { InfobipClient.normalizeBdMobile(it) }.toSet()
+        val validCount = pendingEntries.mapNotNull { InfobipClient.normalizeBdMobile(it.phone) }
+            .distinct().count { it !in dncNorm }
+        if (validCount == 0) {
+            toast("বাল্ক পাঠানোর মতো কোনো বৈধ (DNC বাদে) নম্বর নেই")
+            return
+        }
+
+        val nowCal = java.util.Calendar.getInstance()
+        val hour = nowCal.get(java.util.Calendar.HOUR_OF_DAY)
+        val offHoursWarn = if (hour < 9 || hour >= 21) "\n⚠️ এখন সকাল ৯টা–রাত ৯টার বাইরে।" else ""
+        val retryWarn = if (retryEnabled) "\n⚠️ রিট্রাই চালু আছে — রিং না হলে অতিরিক্ত কল কোটা খরচ হবে।" else ""
+        val modeDesc = if (useRecordedVoice) {
+            "ভয়েস ফাইল: ${selectedRec?.name} (একবার আপলোড → ১ ঘণ্টা অটো-ডিলিট)"
+        } else {
+            "TTS ভাষা: $lang ({name} সহ পার্সোনালাইজড)"
+        }
+        confirm(
+            "Infobip বাল্ক ক্যাম্পেইন নিশ্চিত করুন:\n• নম্বর: ${validCount}টি (DNC বাদ)\n• মাধ্যম: $modeDesc\n• ফ্রি ট্রায়ালে প্রতিটি কল কোটা খরচ করবে ও শুধু ভেরিফাই করা নম্বরে যাবে।$retryWarn$offHoursWarn"
+        ) {
+            if (typedKey.isNotEmpty()) {
+                SecureStore.saveInfobipKey(this, req.apiKey)
+                infobipApiKeyField.setText("")
+                val tail = if (req.apiKey.length >= 4) req.apiKey.takeLast(4) else ""
+                val maskNote = if (tail.isNotEmpty()) " (••••$tail)" else ""
+                infobipKeyStatus.text = "✅ Infobip API key সেভ আছে (এনক্রিপ্টেড)$maskNote"
+                infobipKeyStatus.setTextColor(UiKit.PRIMARY_SOFT_TEXT)
+            }
+            Prefs.putString(this, Prefs.INFOBIP_BASE_URL, req.baseUrl)
+            Prefs.putString(this, Prefs.INFOBIP_FROM, req.from)
+            Prefs.putString(this, Prefs.INFOBIP_LANG, req.language)
+            if (!useRecordedVoice) Prefs.putString(this, Prefs.INFOBIP_MESSAGE, msgTemplate)
+            Prefs.clearLegacyInfobipCallsConfig(this)
+
+            val recipients = pendingEntries.map {
+                InfobipClient.BulkRecipient(name = it.name, phone = it.phone, note = it.note)
+            }
+            val retryCfg = InfobipClient.CallRetryConfig(retryEnabled = retryEnabled)
+            infobipBulkRunning = true
+            infobipBulkStopFlag = false
+            setInfobipControlsEnabled(enabled = false, bulkActive = true)
+            infobipResultText.visibility = View.VISIBLE
+            infobipResultText.setTextColor(UiKit.TEXT_SECONDARY)
+            infobipResultText.text = "বাল্ক ক্যাম্পেইন শুরু হচ্ছে (${validCount}টি নম্বর)…"
+
+            Thread {
+                try {
+                    val campaign = InfobipClient.sendBulkVoiceCampaign(
+                        baseUrlRaw = req.baseUrl,
+                        apiKey = req.apiKey,
+                        fromRaw = req.from,
+                        recipients = recipients,
+                        textTemplate = if (useRecordedVoice) "" else msgTemplate,
+                        language = req.language,
+                        audioFile = audioFile,
+                        dncNumbers = dncSet,
+                        retryConfig = retryCfg,
+                        shouldStop = { infobipBulkStopFlag },
+                        onProgress = { msg ->
+                            handler.post {
+                                infobipResultText.setTextColor(UiKit.TEXT_SECONDARY)
+                                infobipResultText.text = msg
+                            }
+                        }
+                    )
+                    val nowMs = System.currentTimeMillis()
+                    val byNorm = campaign.results.associateBy { it.to }
+                    val qList = QueueStore.load(this)
+                    var updated = 0
+                    for (entry in qList) {
+                        if (entry.status != EntryStatus.PENDING) continue
+                        val norm = InfobipClient.normalizeBdMobile(entry.phone) ?: continue
+                        val item = byNorm[norm] ?: continue
+                        entry.attempts += 1
+                        entry.lastCallAtMs = nowMs
+                        entry.updatedAtMs = nowMs
+                        if (item.ok) {
+                            entry.status = EntryStatus.UNKNOWN
+                            val idPart = if (item.messageId.isNotBlank()) " · ID: ${item.messageId}" else ""
+                            entry.note = "Infobip গ্রহণ: ${item.statusName}$idPart"
+                        } else {
+                            entry.status = EntryStatus.FAILED
+                            entry.note = "Infobip প্রত্যাখ্যান: ${item.statusName} (${item.description.take(120)})"
+                        }
+                        updated++
+                    }
+                    if (updated > 0) QueueStore.save(this)
+                    val statusHead = if (campaign.cancelled) "⏹ বাল্ক থামানো হয়েছে" else "✅ বাল্ক সম্পন্ন"
+                    val summary = "$statusHead\n• পাঠানো হয়েছে: ${campaign.sentCount}টি\n• প্রত্যাখ্যাত: ${campaign.rejectedCount}টি" +
+                        "\n• বাদ (DNC): ${campaign.skippedDnc}টি · ভুল: ${campaign.skippedInvalid}টি" +
+                        if (campaign.audioFileUrl.isNotBlank()) "\n• Audio URL (১ ঘণ্টা): ${campaign.audioFileUrl}" else ""
+                    AppLog.add(this, "Infobip বাল্ক: সফল ${campaign.sentCount}, ব্যর্থ ${campaign.rejectedCount}, DNC ${campaign.skippedDnc}")
+                    handler.post {
+                        if (campaign.audioFileUrl.isNotBlank()) {
+                            infobipAudioUrlField.setText(campaign.audioFileUrl)
+                            Prefs.putString(this, Prefs.INFOBIP_AUDIO_URL, campaign.audioFileUrl)
+                        }
+                        infobipBulkRunning = false
+                        setInfobipControlsEnabled(enabled = true, bulkActive = false)
+                        infobipResultText.setTextColor(UiKit.PRIMARY_SOFT_TEXT)
+                        infobipResultText.text = summary
+                        refreshProgress()
+                        refreshInfobipQueueStatus()
+                        toast("Infobip বাল্ক সম্পন্ন: ${campaign.sentCount}টি পাঠানো হয়েছে")
+                    }
+                } catch (e: Exception) {
+                    val safeErr = InfobipClient.sanitizeErrorDetail(
+                        e.message ?: "বাল্ক পাঠানো যায়নি",
+                        req.apiKey
+                    )
+                    AppLog.add(this, "Infobip বাল্ক ব্যর্থ: $safeErr")
+                    handler.post {
+                        infobipBulkRunning = false
+                        setInfobipControlsEnabled(enabled = true, bulkActive = false)
+                        infobipResultText.setTextColor(UiKit.WARN_TEXT)
+                        infobipResultText.text = "❌ $safeErr"
+                        toast(safeErr)
+                    }
+                }
+            }.start()
+        }
     }
 
     private fun shareRecording(rec: Recording) {

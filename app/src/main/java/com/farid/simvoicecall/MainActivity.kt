@@ -994,7 +994,14 @@ class MainActivity : Activity() {
             UiKit.TEXT_MUTED
         )
         check(loopbackCard, "কণ্ঠ স্পষ্টতা ইকুয়ালাইজার (ভয়েস EQ)", Prefs.LOOPBACK_CLARITY_EQ, true)
-        check(loopbackCard, "শব্দ ফাটা রোধ (অডিও লিমিটার)", Prefs.LOOPBACK_LIMITER, true)
+        check(loopbackCard, "শব্দ ফাটা রোধ (অডিও লিমিটার, ঐচ্ছিক)", Prefs.LOOPBACK_LIMITER, false)
+        check(loopbackCard, "কলে সাউন্ড কমানো রোধ (অ্যাক্সেসিবিলিটি চ্যানেল)", Prefs.LOOPBACK_ACCESSIBILITY_STREAM, false)
+        label(
+            loopbackCard,
+            "কলে সাউন্ড খুব আস্তে শোনা গেলে বা সালামের পর কেটে গেলে এই চ্যানেলটি চালু করে টেস্ট কল দিন (কিছু Samsung ফোনে কলে মিডিয়া সাউন্ড কমিয়ে দেয়)।",
+            11f,
+            UiKit.TEXT_MUTED
+        )
         loopbackTestBtn = btn(loopbackCard, "🎙 লুপব্যাক কেবল টেস্ট (মাইক যাচাই)", UiKit.BtnStyle.TONAL) {
             startLoopbackTest()
         }

@@ -552,7 +552,10 @@ object CallEngine {
                 })
             handler.postDelayed({
                 if (!finished && mySession == sessionId && voiceStarted) {
-                    assertSpeaker(ctx)
+                    val svc = inCallService
+                    if (svc == null || !isPreferredRouteActive(ctx, svc)) {
+                        assertSpeaker(ctx)
+                    }
                     raiseMediaVolume(ctx)
                 }
             }, 500L)
@@ -738,29 +741,45 @@ object CallEngine {
         setSpeaker(ctx, on)
     }
 
+    private var savedAccessibilityVolume = -1
+
     fun raiseMediaVolume(ctx: Context) {
         val am = ctx.getSystemService(AudioManager::class.java) ?: return
         try {
-            if (savedMusicVolume < 0) {
-                savedMusicVolume = am.getStreamVolume(AudioManager.STREAM_MUSIC)
-            }
             val targetRoute = AudioRouter.currentTargetRoute(ctx)
             val pct = AudioRouteLogic.effectiveMediaPercent(
                 targetRoute,
                 AudioRouter.effectiveLoopbackVolumePct(ctx)
             )
+            if (savedMusicVolume < 0) {
+                savedMusicVolume = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+            }
             val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
             val targetVol = if (maxVol <= 0) 0 else ((maxVol * pct + 50) / 100).coerceIn(1, maxVol)
             am.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
+            if (AudioRouter.useAccessibilityStreamForLoopback(ctx)) {
+                if (savedAccessibilityVolume < 0) {
+                    savedAccessibilityVolume = am.getStreamVolume(AudioManager.STREAM_ACCESSIBILITY)
+                }
+                val maxAcc = am.getStreamMaxVolume(AudioManager.STREAM_ACCESSIBILITY)
+                val targetAcc = if (maxAcc <= 0) 0 else ((maxAcc * pct + 50) / 100).coerceIn(1, maxAcc)
+                am.setStreamVolume(AudioManager.STREAM_ACCESSIBILITY, targetAcc, 0)
+            }
         } catch (e: Exception) {}
     }
 
     private fun restoreMediaVolume(ctx: Context) {
-        if (savedMusicVolume < 0) return
         val am = ctx.getSystemService(AudioManager::class.java) ?: return
-        try { am.setStreamVolume(AudioManager.STREAM_MUSIC, savedMusicVolume, 0) }
-        catch (e: Exception) {}
-        savedMusicVolume = -1
+        if (savedMusicVolume >= 0) {
+            try { am.setStreamVolume(AudioManager.STREAM_MUSIC, savedMusicVolume, 0) }
+            catch (e: Exception) {}
+            savedMusicVolume = -1
+        }
+        if (savedAccessibilityVolume >= 0) {
+            try { am.setStreamVolume(AudioManager.STREAM_ACCESSIBILITY, savedAccessibilityVolume, 0) }
+            catch (e: Exception) {}
+            savedAccessibilityVolume = -1
+        }
     }
 
     // ------------------------------------------------ শেষ করা (hangup যাচাই সহ)

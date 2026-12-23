@@ -96,6 +96,7 @@ object Prefs {
     const val LOOPBACK_CLARITY_EQ = "loopbackClarityEq"   // Boolean
     const val LOOPBACK_BOOST_DB = "loopbackBoostDb"       // 0..15 dB
     const val LOOPBACK_LIMITER = "loopbackLimiter"        // Boolean (anti-clipping)
+    const val LOOPBACK_ACCESSIBILITY_STREAM = "loopbackAccessibilityStream" // Boolean (bypass in-call media ducking)
 
     fun calledOrderIds(ctx: Context): MutableSet<String> =
         (p(ctx).getStringSet(CALLED_ORDER_IDS, emptySet()) ?: emptySet()).toMutableSet()

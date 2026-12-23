@@ -367,12 +367,11 @@ object VoicePlayer {
         val t = tts ?: return fail("TTS চালু হয়নি")
         val ctx = lastCtx
         ctx?.let { applyVoiceSettings(it, activeGender) } ?: setBangla()
-        t.setAudioAttributes(
-            AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_MEDIA)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                .build()
-        )
+        t.setAudioAttributes(buildPlaybackAttributes(ctx))
+        if (callPlaying && ctx != null) {
+            val ch = if (AudioRouter.useAccessibilityStreamForLoopback(ctx)) "ACCESSIBILITY" else "MEDIA"
+            AppLog.add(ctx, if (isHybridGreeting) "ভয়েস প্লে: হাইব্রিড সালাম ($ch)" else "ভয়েস প্লে: TTS শুরু ($ch)")
+        }
         val useNormalize = ctx?.let { Prefs.getBool(it, Prefs.TTS_NATURAL_NORMALIZE, true) } ?: true
         val normalized = if (useNormalize) BanglaTtsNormalizer.normalize(rawText) else rawText
         val usePause = !isHybridGreeting &&
@@ -462,12 +461,13 @@ object VoicePlayer {
         try {
             val mp = MediaPlayer()
             player = mp
-            mp.setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                    .build()
-            )
+            mp.setAudioAttributes(buildPlaybackAttributes(lastCtx))
+            if (callPlaying) {
+                lastCtx?.let {
+                    val ch = if (AudioRouter.useAccessibilityStreamForLoopback(it)) "ACCESSIBILITY" else "MEDIA"
+                    AppLog.add(it, "ভয়েস প্লে: রেকর্ডিং/অডিও ফাইল ($ch)")
+                }
+            }
             mp.setDataSource(file.absolutePath)
             mp.setVolume(1.0f, 1.0f)
             mp.setOnPreparedListener { p ->
@@ -546,6 +546,18 @@ object VoicePlayer {
         val e = onError
         stopInternal()
         e?.invoke(msg)
+    }
+
+    private fun buildPlaybackAttributes(ctx: Context?): AudioAttributes {
+        val usage = if (ctx != null && AudioRouter.useAccessibilityStreamForLoopback(ctx)) {
+            AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY
+        } else {
+            AudioAttributes.USAGE_MEDIA
+        }
+        return AudioAttributes.Builder()
+            .setUsage(usage)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+            .build()
     }
 
     private fun applyClarityEqualizer(sessionId: Int, assign: (Equalizer?) -> Unit) {

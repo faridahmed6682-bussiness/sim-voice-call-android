@@ -107,7 +107,10 @@ object AudioRouter {
         AudioRouteLogic.clampLoopbackBoostDb(Prefs.getInt(ctx, Prefs.LOOPBACK_BOOST_DB, 11))
 
     fun isLoopbackLimiterEnabled(ctx: Context): Boolean =
-        Prefs.getBool(ctx, Prefs.LOOPBACK_LIMITER, true)
+        Prefs.getBool(ctx, Prefs.LOOPBACK_LIMITER, false)
+
+    fun useAccessibilityStreamForLoopback(ctx: Context): Boolean =
+        isWiredLoopbackTarget(ctx) && Prefs.getBool(ctx, Prefs.LOOPBACK_ACCESSIBILITY_STREAM, false)
 
     fun lastTestWavFile(ctx: Context): java.io.File =
         java.io.File(ctx.cacheDir, "loopback_test.wav")
@@ -146,6 +149,10 @@ object LoopbackMicTester {
         val appCtx = ctx.applicationContext
         val am = appCtx.getSystemService(AudioManager::class.java)
         val prevVol = try { am?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: -1 } catch (_: Exception) { -1 }
+        val useAcc = AudioRouter.useAccessibilityStreamForLoopback(appCtx)
+        val prevAccVol = if (useAcc) {
+            try { am?.getStreamVolume(AudioManager.STREAM_ACCESSIBILITY) ?: -1 } catch (_: Exception) { -1 }
+        } else -1
         val hw = AudioRouter.inspectHardware(appCtx)
         val pct = if (hw.connected) AudioRouter.effectiveLoopbackVolumePct(appCtx) else 100
         if (am != null) {
@@ -154,6 +161,13 @@ object LoopbackMicTester {
                 val targetV = ((maxV * pct + 50) / 100).coerceIn(1, maxV)
                 am.setStreamVolume(AudioManager.STREAM_MUSIC, targetV, 0)
             } catch (_: Exception) {}
+            if (useAcc) {
+                try {
+                    val maxAcc = am.getStreamMaxVolume(AudioManager.STREAM_ACCESSIBILITY)
+                    val targetAcc = ((maxAcc * pct + 50) / 100).coerceIn(1, maxAcc)
+                    am.setStreamVolume(AudioManager.STREAM_ACCESSIBILITY, targetAcc, 0)
+                } catch (_: Exception) {}
+            }
         }
 
         running = true
@@ -188,7 +202,7 @@ object LoopbackMicTester {
                 )
                 if (recorder.state != AudioRecord.STATE_INITIALIZED) {
                     running = false
-                    restoreVol(am, prevVol)
+                    restoreVol(am, prevVol, prevAccVol)
                     finishOnce(false, "মাইক চালু করা যায়নি")
                     return@Thread
                 }
@@ -216,7 +230,7 @@ object LoopbackMicTester {
                 }
             } catch (_: SecurityException) {
                 running = false
-                restoreVol(am, prevVol)
+                restoreVol(am, prevVol, prevAccVol)
                 finishOnce(false, "মাইক অনুমতি (RECORD_AUDIO) নেই")
                 return@Thread
             } catch (_: Exception) {
@@ -224,7 +238,7 @@ object LoopbackMicTester {
                 try { recorder?.stop() } catch (_: Exception) {}
                 try { recorder?.release() } catch (_: Exception) {}
                 running = false
-                restoreVol(am, prevVol)
+                restoreVol(am, prevVol, prevAccVol)
             }
             val pcmBytes = pcmOut.toByteArray()
             if (pcmBytes.isNotEmpty()) {
@@ -296,9 +310,12 @@ object LoopbackMicTester {
         buf[offset + 1] = ((v shr 8) and 0xFF).toByte()
     }
 
-    private fun restoreVol(am: AudioManager?, prevVol: Int) {
+    private fun restoreVol(am: AudioManager?, prevVol: Int, prevAccVol: Int) {
         if (am != null && prevVol >= 0) {
             try { am.setStreamVolume(AudioManager.STREAM_MUSIC, prevVol, 0) } catch (_: Exception) {}
+        }
+        if (am != null && prevAccVol >= 0) {
+            try { am.setStreamVolume(AudioManager.STREAM_ACCESSIBILITY, prevAccVol, 0) } catch (_: Exception) {}
         }
     }
 }

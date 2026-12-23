@@ -2906,6 +2906,7 @@ class MainActivity : Activity() {
     }
 
     private fun startRecording() {
+        LoopbackMicTester.stop()
         val id = "rec_${System.currentTimeMillis()}"
         val file = File(Recordings.dir(this), "$id.m4a")
         try {

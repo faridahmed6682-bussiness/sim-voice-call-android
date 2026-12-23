@@ -91,6 +91,7 @@ object CallEngine {
     private var hangupTimeoutRunnable: Runnable? = null
     private var hangupRetryRunnable: Runnable? = null
     private var lastSpeakerRetryMs = 0L
+    @Volatile private var manualRouteOverride: Boolean? = null
 
     fun addListener(l: () -> Unit) { if (!listeners.contains(l)) listeners.add(l) }
     fun removeListener(l: () -> Unit) { listeners.remove(l) }
@@ -179,6 +180,7 @@ object CallEngine {
         disconnectCauseText = ""
         pendingResult = null
         pendingNote = ""
+        manualRouteOverride = null
         timerMode = !isDefaultDialer(ctx)
         VoicePlayer.initTts(ctx)
 
@@ -394,6 +396,7 @@ object CallEngine {
         }
         callActiveAtMs.remove(call)
         calls.remove(call)
+        if (calls.isEmpty()) manualRouteOverride = null
         IncomingAiAgent.onCallDetached(call)
         if (boundCall === call) {
             // DISCONNECTED ইভেন্ট আগেই finish করেছে সাধারণত; না হলে এখানে শেষ করি
@@ -577,14 +580,18 @@ object CallEngine {
     }
 
     private fun isPreferredRouteActive(ctx: Context, svc: SimInCallService): Boolean {
-        if (AudioRouter.isWiredLoopbackTarget(ctx)) {
+        val ov = manualRouteOverride
+        val wantWired = if (ov != null) !ov else AudioRouter.isWiredLoopbackTarget(ctx)
+        if (wantWired) {
             return if (svc.hasWiredEndpoint()) svc.isWiredRouteActive() else !svc.isSpeakerActive()
         }
         return svc.isSpeakerActive()
     }
 
     private fun ensurePreferredAudioRoute(ctx: Context, svc: SimInCallService?) {
-        if (AudioRouter.isWiredLoopbackTarget(ctx)) {
+        val ov = manualRouteOverride
+        val wantWired = if (ov != null) !ov else AudioRouter.isWiredLoopbackTarget(ctx)
+        if (wantWired) {
             routeToWiredOrEarpiece(ctx, svc)
         } else {
             routeToSpeaker(ctx, svc)
@@ -711,6 +718,7 @@ object CallEngine {
     }
 
     fun setSpeaker(ctx: Context, on: Boolean) {
+        manualRouteOverride = on
         val svc = inCallService
         if (on) { routeToSpeaker(ctx, svc); return }
         routeToWiredOrEarpiece(ctx, svc)
@@ -836,6 +844,7 @@ object CallEngine {
         val s = session
         session = null
         pendingResult = null
+        manualRouteOverride = null
         listOf(noAnswerRunnable, maxRunnable, timerRunnable, voiceRunnable,
             hangupTimeoutRunnable, hangupRetryRunnable)
             .forEach { it?.let { r -> handler.removeCallbacks(r) } }

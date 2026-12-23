@@ -122,6 +122,9 @@ object LoopbackMicTester {
         running = false
         thread?.interrupt()
         thread = null
+        if (!VoicePlayer.callPlaying) {
+            try { VoicePlayer.stop() } catch (_: Exception) {}
+        }
     }
 
     fun startTest(
@@ -148,6 +151,15 @@ object LoopbackMicTester {
         }
 
         running = true
+        val callbackSent = java.util.concurrent.atomic.AtomicBoolean(false)
+        fun finishOnce(ok: Boolean, msg: String) {
+            if (callbackSent.compareAndSet(false, true)) {
+                mainHandler.post {
+                    onLevelPct(0)
+                    onFinished(ok, msg)
+                }
+            }
+        }
         var peakPct = 0
         val sampleRate = 16_000
         val minBuf = AudioRecord.getMinBufferSize(
@@ -169,11 +181,9 @@ object LoopbackMicTester {
                     minBuf
                 )
                 if (recorder.state != AudioRecord.STATE_INITIALIZED) {
-                    mainHandler.post {
-                        running = false
-                        restoreVol(am, prevVol)
-                        onFinished(false, "মাইক চালু করা যায়নি")
-                    }
+                    running = false
+                    restoreVol(am, prevVol)
+                    finishOnce(false, "মাইক চালু করা যায়নি")
                     return@Thread
                 }
                 recorder.startRecording()
@@ -195,15 +205,13 @@ object LoopbackMicTester {
                         val rms = sqrt(sumSq / read)
                         val levelPct = ((rms / 14_000.0) * 100.0).toInt().coerceIn(0, 100)
                         if (levelPct > peakPct) peakPct = levelPct
-                        mainHandler.post { onLevelPct(levelPct) }
+                        mainHandler.post { if (running) onLevelPct(levelPct) }
                     }
                 }
             } catch (_: SecurityException) {
-                mainHandler.post {
-                    running = false
-                    restoreVol(am, prevVol)
-                    onFinished(false, "মাইক অনুমতি (RECORD_AUDIO) নেই")
-                }
+                running = false
+                restoreVol(am, prevVol)
+                finishOnce(false, "মাইক অনুমতি (RECORD_AUDIO) নেই")
                 return@Thread
             } catch (_: Exception) {
             } finally {
@@ -217,10 +225,7 @@ object LoopbackMicTester {
                 try { writePcm16MonoWav(pcmBytes, sampleRate, wavFile) } catch (_: Exception) {}
             }
             val (ok, msg) = AudioRouteLogic.evaluateLoopbackTestPeak(peakPct)
-            mainHandler.post {
-                onLevelPct(0)
-                onFinished(ok, msg)
-            }
+            finishOnce(ok, msg)
         }
         thread = t
         t.start()
@@ -241,7 +246,7 @@ object LoopbackMicTester {
             },
             error = { err ->
                 running = false
-                mainHandler.post { onFinished(false, err) }
+                finishOnce(false, err)
             }
         )
     }

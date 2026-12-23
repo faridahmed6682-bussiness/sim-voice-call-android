@@ -226,8 +226,8 @@ class InCallActivity : Activity() {
         })
 
         speakerBtn = pillButton("🔊  স্পিকার: চালু", "#26FFFFFF", "#38FFFFFF") {
-            val targetOn = !CallEngine.isSpeakerActuallyOn(this)
-            CallEngine.setCallSpeaker(this, CallEngine.currentCall, targetOn)
+            val spkNow = CallEngine.isSpeakerActuallyOn(this)
+            CallEngine.setSpeaker(this, !spkNow)
             refresh()
         }
         aiAnswerBtn = pillButton("🤖  Gemini দিয়ে উত্তর দিন", "#0D9488", "#0F766E") {
@@ -403,7 +403,12 @@ class InCallActivity : Activity() {
         }
 
         val spk = CallEngine.isSpeakerActuallyOn(this)
-        speakerBtn.text = if (spk) "🔊  স্পিকার: চালু" else "🔈  স্পিকার: বন্ধ"
+        val wired = CallEngine.isWiredRouteActuallyOn(this)
+        speakerBtn.text = when {
+            wired -> "🎧  লুপব্যাক কেবল: চালু"
+            spk -> "🔊  স্পিকার: চালু"
+            else -> "🔈  স্পিকার: বন্ধ"
+        }
         if (call.state == Call.STATE_DISCONNECTED) {
             handler.postDelayed({ if (!isFinishing) finish() }, 800)
         }

@@ -203,7 +203,7 @@ object IncomingAiAgent {
         pendingStartOnActive = true
         pendingStartRunnable?.let { handler.removeCallbacks(it) }
         if (Prefs.getBool(ctx, Prefs.AI_AUTO_SPEAKER, true)) {
-            CallEngine.setCallSpeaker(ctx, call, true)
+            CallEngine.applyAutoRoute(ctx)
             raiseMediaVolume(ctx)
         }
         setPhase(Phase.GREETING, "কল ধরা হয়েছে — ২ সেকেন্ড পর সালাম শুরু হচ্ছে…")
@@ -268,7 +268,7 @@ object IncomingAiAgent {
         wakeInCallUi(ctx)
         VoicePlayer.initTts(ctx)
         if (Prefs.getBool(ctx, Prefs.AI_AUTO_SPEAKER, true)) {
-            CallEngine.setCallSpeaker(ctx, call, true)
+            CallEngine.applyAutoRoute(ctx)
             raiseMediaVolume(ctx)
         }
 
@@ -365,10 +365,10 @@ object IncomingAiAgent {
             return
         }
         if (Prefs.getBool(ctx, Prefs.AI_AUTO_SPEAKER, true)) {
-            CallEngine.setCallSpeaker(ctx, activeCall, true)
+            CallEngine.applyAutoRoute(ctx)
             CallEngine.raiseMediaVolume(ctx)
             handler.postDelayed({
-                if (active && myRun == runId) CallEngine.setCallSpeaker(ctx, activeCall, true)
+                if (active && myRun == runId) CallEngine.applyAutoRoute(ctx)
             }, 450L)
         }
         if (phase != Phase.GREETING) setPhase(Phase.SPEAKING, "Gemini বলছে…")
@@ -405,7 +405,11 @@ object IncomingAiAgent {
                                 try { mp3File.delete() } catch (e: Exception) {}
                                 return@post
                             }
-                            VoicePlayer.play(ctx, VoiceSource.Rec(mp3File, "CLONE"), 1, boost = true,
+                            VoicePlayer.play(
+                                ctx,
+                                VoiceSource.Rec(mp3File, "CLONE"),
+                                1,
+                                boost = AudioRouter.effectiveCallBoost(ctx, true),
                                 done = {
                                     try { mp3File.delete() } catch (e: Exception) {}
                                     onSpoken()
@@ -443,7 +447,11 @@ object IncomingAiAgent {
                                 try { wavFile.delete() } catch (e: Exception) {}
                                 return@post
                             }
-                            VoicePlayer.play(ctx, VoiceSource.Rec(wavFile, "AI"), 1, boost = true,
+                            VoicePlayer.play(
+                                ctx,
+                                VoiceSource.Rec(wavFile, "AI"),
+                                1,
+                                boost = AudioRouter.effectiveCallBoost(ctx, true),
                                 done = {
                                     try { wavFile.delete() } catch (e: Exception) {}
                                     onSpoken()
@@ -498,7 +506,11 @@ object IncomingAiAgent {
         )
     ) {
         if (!active || myRun != runId) return
-        VoicePlayer.play(ctx, VoiceSource.Tts(text), 1, boost = true,
+        VoicePlayer.play(
+            ctx,
+            VoiceSource.Tts(text),
+            1,
+            boost = AudioRouter.effectiveCallBoost(ctx, true),
             done = { onSpoken() },
             error = { err ->
                 handler.post {
@@ -717,10 +729,14 @@ object IncomingAiAgent {
         val am = ctx.getSystemService(AudioManager::class.java) ?: return
         try {
             if (savedMusicVolume < 0) savedMusicVolume = am.getStreamVolume(AudioManager.STREAM_MUSIC)
-            am.setStreamVolume(
-                AudioManager.STREAM_MUSIC,
-                am.getStreamMaxVolume(AudioManager.STREAM_MUSIC), 0
+            val targetRoute = AudioRouter.currentTargetRoute(ctx)
+            val pct = AudioRouteLogic.effectiveMediaPercent(
+                targetRoute,
+                AudioRouter.effectiveLoopbackVolumePct(ctx)
             )
+            val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+            val targetVol = if (maxVol <= 0) 0 else ((maxVol * pct + 50) / 100).coerceIn(1, maxVol)
+            am.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
         } catch (e: Exception) {}
     }
 

@@ -242,8 +242,9 @@ object CallEngine {
         val tm = ctx.getSystemService(TelecomManager::class.java)
         val uri = Uri.fromParts("tel", e164, null)
         try {
+            val useSpeakerStart = !AudioRouter.isWiredLoopbackTarget(ctx)
             val extras = Bundle().apply {
-                putBoolean(TelecomManager.EXTRA_START_CALL_WITH_SPEAKERPHONE, true)
+                putBoolean(TelecomManager.EXTRA_START_CALL_WITH_SPEAKERPHONE, useSpeakerStart)
                 phoneAccountHandle(ctx)?.let {
                     putParcelable(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, it)
                 }
@@ -507,11 +508,13 @@ object CallEngine {
 
     private fun startVoice(ctx: Context, assumedAnswer: Boolean) {
         voiceStarted = true
+        val wiredTarget = AudioRouter.isWiredLoopbackTarget(ctx)
+        val routeLabel = if (wiredTarget) "লুপব্যাক কেবল" else "স্পিকার"
         setStatus(if (assumedAnswer) "টাইমার মোডে ভয়েস বাজছে (উত্তর নিশ্চিত নয়)…"
-                  else "উত্তর পাওয়া গেছে — ২ সেকেন্ড পর সালাম শুরু হচ্ছে…")
+                  else "উত্তর পাওয়া গেছে — ২ সেকেন্ড পর $routeLabel-এ সালাম শুরু হচ্ছে…")
         AppLog.add(ctx, if (assumedAnswer)
-            "টাইমার মোড: ১২ সেকেন্ড পর ভয়েস (ফলাফল UNKNOWN, ফলো-আপ হবে)"
-            else "উত্তর পাওয়া গেছে (STATE_ACTIVE) — ২ সেকেন্ড পর সালাম শুরু")
+            "টাইমার মোড ($routeLabel): ১২ সেকেন্ড পর ভয়েস (ফলাফল UNKNOWN, ফলো-আপ হবে)"
+            else "উত্তর পাওয়া গেছে ($routeLabel) — ২ সেকেন্ড পর সালাম শুরু")
         assertSpeaker(ctx)
         raiseMediaVolume(ctx)
         val s = session ?: return
@@ -520,10 +523,11 @@ object CallEngine {
         voiceRunnable = Runnable {
             voiceRunnable = null
             if (finished || mySession != sessionId) return@Runnable
-            if (answered) setStatus("উত্তর পাওয়া গেছে — সালাম ও ভয়েস বাজছে…")
+            if (answered) setStatus("উত্তর পাওয়া গেছে — $routeLabel-এ সালাম ও ভয়েস বাজছে…")
             assertSpeaker(ctx)
             raiseMediaVolume(ctx)
-            VoicePlayer.play(ctx, s.voice, s.repeat.coerceIn(1, 2), s.boost,
+            val effectiveBoost = AudioRouter.effectiveCallBoost(ctx, s.boost)
+            VoicePlayer.play(ctx, s.voice, s.repeat.coerceIn(1, 2), effectiveBoost,
                 done = {
                     if (mySession != sessionId) return@play
                     AppLog.add(ctx, "মেসেজ বাজানো শেষ, কল কাটা হচ্ছে")
@@ -554,27 +558,46 @@ object CallEngine {
             if (svc.callMuted) {
                 try { svc.setMuted(false) } catch (_: Exception) {}
             }
+            val ctx = appCtx ?: svc.applicationContext
             val now = System.currentTimeMillis()
-            if (!svc.isSpeakerActive() && now - lastSpeakerRetryMs > 450L) {
+            if (!isPreferredRouteActive(ctx, svc) && now - lastSpeakerRetryMs > 450L) {
                 lastSpeakerRetryMs = now
-                val ctx = appCtx ?: svc.applicationContext
-                ensureSpeakerRoute(ctx, svc)
+                ensurePreferredAudioRoute(ctx, svc)
             }
         }
         notifyListeners()
     }
 
     fun assertSpeaker(ctx: Context) {
-        ensureSpeakerRoute(ctx, inCallService)
+        ensurePreferredAudioRoute(ctx, inCallService)
     }
 
-    private fun ensureSpeakerRoute(ctx: Context, svc: SimInCallService?) {
+    fun applyAutoRoute(ctx: Context) {
+        ensurePreferredAudioRoute(ctx, inCallService)
+    }
+
+    private fun isPreferredRouteActive(ctx: Context, svc: SimInCallService): Boolean {
+        if (AudioRouter.isWiredLoopbackTarget(ctx)) {
+            return if (svc.hasWiredEndpoint()) svc.isWiredRouteActive() else !svc.isSpeakerActive()
+        }
+        return svc.isSpeakerActive()
+    }
+
+    private fun ensurePreferredAudioRoute(ctx: Context, svc: SimInCallService?) {
+        if (AudioRouter.isWiredLoopbackTarget(ctx)) {
+            routeToWiredOrEarpiece(ctx, svc)
+        } else {
+            routeToSpeaker(ctx, svc)
+        }
+    }
+
+    private fun routeToSpeaker(ctx: Context, svc: SimInCallService?) {
         try { svc?.setMuted(false) } catch (_: Exception) {}
         val am = ctx.getSystemService(AudioManager::class.java)
         try { am?.isMicrophoneMute = false } catch (_: Exception) {}
         if (svc != null) {
             if (Build.VERSION.SDK_INT >= 34) {
-                val switched = requestSpeakerEndpoint(svc)
+                val switched = requestEndpointType(svc, CallEndpoint.TYPE_SPEAKER)
                 if (!switched) {
                     @Suppress("DEPRECATION")
                     try { svc.setAudioRoute(CallAudioState.ROUTE_SPEAKER) } catch (_: Exception) {}
@@ -597,24 +620,63 @@ object CallEngine {
         }
     }
 
+    private fun routeToWiredOrEarpiece(ctx: Context, svc: SimInCallService?) {
+        try { svc?.setMuted(false) } catch (_: Exception) {}
+        val am = ctx.getSystemService(AudioManager::class.java)
+        try { am?.isMicrophoneMute = false } catch (_: Exception) {}
+        if (svc != null) {
+            if (Build.VERSION.SDK_INT >= 34) {
+                if (!requestEndpointType(svc, CallEndpoint.TYPE_WIRED_HEADSET)) {
+                    if (!requestEndpointType(svc, CallEndpoint.TYPE_EARPIECE)) {
+                        @Suppress("DEPRECATION")
+                        val fallbackRoute = if (svc.hasWiredEndpoint()) CallAudioState.ROUTE_WIRED_HEADSET
+                        else CallAudioState.ROUTE_EARPIECE
+                        @Suppress("DEPRECATION")
+                        try { svc.setAudioRoute(fallbackRoute) } catch (_: Exception) {}
+                    }
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                val route = if (svc.hasWiredEndpoint()) CallAudioState.ROUTE_WIRED_HEADSET
+                else CallAudioState.ROUTE_EARPIECE
+                @Suppress("DEPRECATION")
+                try { svc.setAudioRoute(route) } catch (_: Exception) {}
+            }
+            return
+        }
+        if (Build.VERSION.SDK_INT >= 31 && am != null) {
+            try {
+                val wired = am.availableCommunicationDevices.firstOrNull {
+                    it.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+                        it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET
+                }
+                if (wired != null) am.setCommunicationDevice(wired)
+                else am.clearCommunicationDevice()
+            } catch (_: Exception) {}
+        } else {
+            @Suppress("DEPRECATION")
+            try { am?.isSpeakerphoneOn = false } catch (_: Exception) {}
+        }
+    }
+
     @TargetApi(34)
-    private fun requestSpeakerEndpoint(svc: SimInCallService): Boolean {
+    private fun requestEndpointType(svc: SimInCallService, endpointType: Int): Boolean {
         return try {
-            val speaker = svc.availableEndpoints
-                .firstOrNull { it.endpointType == CallEndpoint.TYPE_SPEAKER } ?: return false
-            if (svc.currentEndpoint?.endpointType == CallEndpoint.TYPE_SPEAKER) return true
+            val target = svc.availableEndpoints
+                .firstOrNull { it.endpointType == endpointType } ?: return false
+            if (svc.currentEndpoint?.endpointType == endpointType) return true
             svc.requestCallEndpointChange(
-                speaker, Executors.newSingleThreadExecutor(),
+                target, Executors.newSingleThreadExecutor(),
                 object : OutcomeReceiver<Void, CallEndpointException> {
                     override fun onResult(result: Void?) {}
                     override fun onError(error: CallEndpointException) {
-                        appCtx?.let { AppLog.add(it, "স্পিকার রুট বদলানো যায়নি: ${error.message}") }
+                        appCtx?.let { AppLog.add(it, "অডিও রুট বদলানো যায়নি: ${error.message}") }
                     }
                 }
             )
             true
         } catch (e: Exception) {
-            appCtx?.let { AppLog.add(it, "স্পিকার রুট সমস্যা: ${e.message}") }
+            appCtx?.let { AppLog.add(it, "অডিও রুট সমস্যা: ${e.message}") }
             false
         }
     }
@@ -630,41 +692,28 @@ object CallEngine {
         return am.isSpeakerphoneOn
     }
 
+    fun isWiredRouteActuallyOn(ctx: Context): Boolean {
+        val svc = inCallService
+        if (svc != null) {
+            return svc.isWiredRouteActive() ||
+                (AudioRouter.isWiredLoopbackTarget(ctx) && !svc.isSpeakerActive())
+        }
+        val am = ctx.getSystemService(AudioManager::class.java) ?: return false
+        if (Build.VERSION.SDK_INT >= 31) {
+            val devType = am.communicationDevice?.type
+            if (devType == AudioDeviceInfo.TYPE_USB_HEADSET ||
+                devType == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                devType == AudioDeviceInfo.TYPE_WIRED_HEADPHONES) {
+                return true
+            }
+        }
+        return AudioRouter.isWiredLoopbackTarget(ctx) && !isSpeakerActuallyOn(ctx)
+    }
+
     fun setSpeaker(ctx: Context, on: Boolean) {
         val svc = inCallService
-        if (on) { ensureSpeakerRoute(ctx, svc); return }
-        if (svc != null) {
-            if (Build.VERSION.SDK_INT >= 34) {
-                val earpiece = svc.availableEndpoints.firstOrNull {
-                    it.endpointType == CallEndpoint.TYPE_EARPIECE
-                }
-                if (earpiece != null) {
-                    try {
-                        svc.requestCallEndpointChange(
-                            earpiece, Executors.newSingleThreadExecutor(),
-                            object : OutcomeReceiver<Void, CallEndpointException> {
-                                override fun onResult(result: Void?) {}
-                                override fun onError(error: CallEndpointException) {}
-                            }
-                        )
-                    } catch (_: Exception) {}
-                } else {
-                    @Suppress("DEPRECATION")
-                    try { svc.setAudioRoute(CallAudioState.ROUTE_EARPIECE) } catch (_: Exception) {}
-                }
-            } else {
-                @Suppress("DEPRECATION")
-                try { svc.setAudioRoute(CallAudioState.ROUTE_EARPIECE) } catch (_: Exception) {}
-            }
-            return
-        }
-        val am = ctx.getSystemService(AudioManager::class.java)
-        if (Build.VERSION.SDK_INT >= 31) {
-            try { am?.clearCommunicationDevice() } catch (_: Exception) {}
-        } else {
-            @Suppress("DEPRECATION")
-            try { am?.isSpeakerphoneOn = false } catch (_: Exception) {}
-        }
+        if (on) { routeToSpeaker(ctx, svc); return }
+        routeToWiredOrEarpiece(ctx, svc)
     }
 
     /** নির্দিষ্ট কলের (যেমন ইনকামিং AI কল) জন্য স্পিকার চালু/বন্ধ করে। */
@@ -678,10 +727,14 @@ object CallEngine {
             if (savedMusicVolume < 0) {
                 savedMusicVolume = am.getStreamVolume(AudioManager.STREAM_MUSIC)
             }
-            am.setStreamVolume(
-                AudioManager.STREAM_MUSIC,
-                am.getStreamMaxVolume(AudioManager.STREAM_MUSIC), 0
+            val targetRoute = AudioRouter.currentTargetRoute(ctx)
+            val pct = AudioRouteLogic.effectiveMediaPercent(
+                targetRoute,
+                AudioRouter.effectiveLoopbackVolumePct(ctx)
             )
+            val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+            val targetVol = if (maxVol <= 0) 0 else ((maxVol * pct + 50) / 100).coerceIn(1, maxVol)
+            am.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
         } catch (e: Exception) {}
     }
 

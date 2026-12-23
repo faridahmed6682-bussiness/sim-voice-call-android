@@ -120,6 +120,26 @@ class SimInCallService : InCallService() {
         return (currentAudioRoute and android.telecom.CallAudioState.ROUTE_SPEAKER) != 0
     }
 
+    fun isWiredRouteActive(): Boolean {
+        if (Build.VERSION.SDK_INT >= 34) {
+            val ep = currentEndpoint
+            if (ep != null) return ep.endpointType == android.telecom.CallEndpoint.TYPE_WIRED_HEADSET
+        }
+        @Suppress("DEPRECATION")
+        return (currentAudioRoute and android.telecom.CallAudioState.ROUTE_WIRED_HEADSET) != 0
+    }
+
+    @Suppress("DEPRECATION")
+    fun hasWiredEndpoint(): Boolean {
+        if (Build.VERSION.SDK_INT >= 34) {
+            if (availableEndpoints.any { it.endpointType == android.telecom.CallEndpoint.TYPE_WIRED_HEADSET }) {
+                return true
+            }
+        }
+        val mask = callAudioState?.supportedRouteMask ?: 0
+        return (mask and android.telecom.CallAudioState.ROUTE_WIRED_HEADSET) != 0
+    }
+
     override fun onCallAdded(call: Call) {
         super.onCallAdded(call)
         CallEngine.inCallService = this

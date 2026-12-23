@@ -1253,3 +1253,41 @@ object SafeBackupLogic {
         return SafeBackupPayload(tpls, camps, vip, dnc)
     }
 }
+
+enum class AudioOutputMode { AUTO, LOOPBACK, SPEAKER }
+
+enum class TargetCallRoute { WIRED_LOOPBACK, SPEAKER }
+
+object AudioRouteLogic {
+    fun fromPref(raw: String?): AudioOutputMode = when (raw?.trim()?.uppercase()) {
+        "LOOPBACK" -> AudioOutputMode.LOOPBACK
+        "SPEAKER" -> AudioOutputMode.SPEAKER
+        else -> AudioOutputMode.AUTO
+    }
+
+    fun targetRoute(mode: AudioOutputMode, hasWiredAudio: Boolean): TargetCallRoute = when (mode) {
+        AudioOutputMode.SPEAKER -> TargetCallRoute.SPEAKER
+        AudioOutputMode.LOOPBACK, AudioOutputMode.AUTO ->
+            if (hasWiredAudio) TargetCallRoute.WIRED_LOOPBACK else TargetCallRoute.SPEAKER
+    }
+
+    fun effectiveMediaPercent(route: TargetCallRoute, loopbackVolumePct: Int): Int = when (route) {
+        TargetCallRoute.SPEAKER -> 100
+        TargetCallRoute.WIRED_LOOPBACK -> loopbackVolumePct.coerceIn(25, 100)
+    }
+
+    fun effectiveBoost(
+        route: TargetCallRoute,
+        speakerBoost: Boolean,
+        loopbackBoost: Boolean
+    ): Boolean = when (route) {
+        TargetCallRoute.SPEAKER -> speakerBoost
+        TargetCallRoute.WIRED_LOOPBACK -> loopbackBoost
+    }
+
+    fun evaluateLoopbackTestPeak(peakPct: Int): Pair<Boolean, String> = when {
+        peakPct < 4 -> false to "মাইকে সিগন্যাল আসেনি ($peakPct%) — কেবল ও পিন সংযোগ দেখুন"
+        peakPct > 92 -> true to "সিগন্যাল খুব জোরে ($peakPct%) — শব্দ ফাটলে লুপব্যাক ভলিউম কমান"
+        else -> true to "কেবল ঠিক আছে — মাইকে পরিষ্কার সিগন্যাল যাচ্ছে ($peakPct%)"
+    }
+}

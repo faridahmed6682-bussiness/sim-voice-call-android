@@ -90,6 +90,9 @@ object Prefs {
     const val SCREEN_OFF_AUTO_CALL = "screenOffAutoCall"
     const val OUTGOING_VOICE_GENDER = "outgoingVoiceGender"
     const val INCOMING_VOICE_GENDER = "incomingVoiceGender"
+    const val AUDIO_OUTPUT_MODE = "audioOutputMode"       // AUTO / LOOPBACK / SPEAKER
+    const val LOOPBACK_VOLUME_PCT = "loopbackVolumePct"   // 25..100
+    const val LOOPBACK_BOOST = "loopbackBoost"            // Boolean
 
     fun calledOrderIds(ctx: Context): MutableSet<String> =
         (p(ctx).getStringSet(CALLED_ORDER_IDS, emptySet()) ?: emptySet()).toMutableSet()

@@ -427,4 +427,28 @@ class CoreTest {
         assertTrue(GeminiVoiceCatalog.displayLabel("Charon").contains("ছেলে কণ্ঠ"))
         assertTrue(GeminiVoiceCatalog.displayLabel("Kore").contains("মেয়ে কণ্ঠ"))
     }
+
+    @Test fun audioRouteAndLoopbackLogic() {
+        assertEquals(AudioOutputMode.AUTO, AudioRouteLogic.fromPref(null))
+        assertEquals(AudioOutputMode.LOOPBACK, AudioRouteLogic.fromPref("LOOPBACK"))
+        assertEquals(AudioOutputMode.SPEAKER, AudioRouteLogic.fromPref("SPEAKER"))
+
+        assertEquals(TargetCallRoute.WIRED_LOOPBACK, AudioRouteLogic.targetRoute(AudioOutputMode.AUTO, true))
+        assertEquals(TargetCallRoute.SPEAKER, AudioRouteLogic.targetRoute(AudioOutputMode.AUTO, false))
+        assertEquals(TargetCallRoute.WIRED_LOOPBACK, AudioRouteLogic.targetRoute(AudioOutputMode.LOOPBACK, true))
+        assertEquals(TargetCallRoute.SPEAKER, AudioRouteLogic.targetRoute(AudioOutputMode.LOOPBACK, false))
+        assertEquals(TargetCallRoute.SPEAKER, AudioRouteLogic.targetRoute(AudioOutputMode.SPEAKER, true))
+
+        assertEquals(100, AudioRouteLogic.effectiveMediaPercent(TargetCallRoute.SPEAKER, 60))
+        assertEquals(80, AudioRouteLogic.effectiveMediaPercent(TargetCallRoute.WIRED_LOOPBACK, 80))
+        assertEquals(25, AudioRouteLogic.effectiveMediaPercent(TargetCallRoute.WIRED_LOOPBACK, 5))
+
+        assertTrue(AudioRouteLogic.effectiveBoost(TargetCallRoute.SPEAKER, speakerBoost = true, loopbackBoost = false))
+        assertTrue(!AudioRouteLogic.effectiveBoost(TargetCallRoute.WIRED_LOOPBACK, speakerBoost = true, loopbackBoost = false))
+        assertTrue(AudioRouteLogic.effectiveBoost(TargetCallRoute.WIRED_LOOPBACK, speakerBoost = false, loopbackBoost = true))
+
+        assertTrue(!AudioRouteLogic.evaluateLoopbackTestPeak(2).first)
+        assertTrue(AudioRouteLogic.evaluateLoopbackTestPeak(45).first)
+        assertTrue(AudioRouteLogic.evaluateLoopbackTestPeak(96).first)
+    }
 }

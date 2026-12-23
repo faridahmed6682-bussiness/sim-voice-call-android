@@ -10,6 +10,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.media.MediaRecorder
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -164,6 +167,20 @@ class MainActivity : Activity() {
     private var recordingFile: File? = null
     private var recordingStartedAt = 0L
 
+    private lateinit var loopbackHwPill: TextView
+    private lateinit var loopbackVolLabel: TextView
+    private lateinit var loopbackMeterBar: ProgressBar
+    private lateinit var loopbackTestResult: TextView
+    private lateinit var loopbackTestBtn: Button
+    private val audioDeviceCallback = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+            handler.post { refreshLoopbackHardwareUi() }
+        }
+        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+            handler.post { refreshLoopbackHardwareUi() }
+        }
+    }
+
     private val logListener: () -> Unit = { handler.post { refreshLog(); refreshProgress() } }
     private val aiLogListener: () -> Unit = { handler.post { refreshAiCallLogs() } }
     private val ticker = object : Runnable {
@@ -189,6 +206,7 @@ class MainActivity : Activity() {
         private const val REQ_RECORD_AUDIO = 102
         private const val REQ_DIALER_ROLE = 103
         private const val REQ_AI_RECORD_AUDIO = 104
+        private const val REQ_LOOPBACK_TEST_AUDIO = 105
         private const val REQ_IMPORT_FILE = 201
         private const val REQ_IMPORT_AUDIO = 202
         private const val REQ_EXPORT_CSV = 203
@@ -879,6 +897,73 @@ class MainActivity : Activity() {
             Prefs.putInt(this, Prefs.REPEAT, pos + 1)
         }
         check(voiceModeCard, "ভলিউম বুস্ট (+7dB)", Prefs.BOOST, true)
+
+        val loopbackCard = cardIcon(
+            tabVoice, "🎧",
+            "USB-C / 3.5mm লুপব্যাক কেবল",
+            null,
+            UiKit.TEAL_SOFT, UiKit.TEAL
+        )
+        loopbackHwPill = UiKit.pill(this, "কেবল যাচাই হচ্ছে…", UiKit.SURFACE_SUBTLE, UiKit.TEXT_SECONDARY)
+        loopbackCard.addView(loopbackHwPill)
+        label(
+            loopbackCard,
+            "লুপব্যাক কেবল বা স্প্লিটার যুক্ত থাকলে অ্যাপ ফোনের স্পিকার বন্ধ রেখে সরাসরি কেবলে ভয়েস পাঠাবে।",
+            12f,
+            UiKit.TEXT_MUTED
+        )
+        label(loopbackCard, "অডিও আউটপুট মোড:", 13f, UiKit.TEXT_MUTED)
+        val outModes = listOf(
+            "স্মার্ট অটো (কেবল থাকলে লুপব্যাক, নইলে স্পিকার)",
+            "লুপব্যাক কেবল (USB-C / 3.5mm)",
+            "শুধু ফোনের স্পিকার"
+        )
+        val outModeIdx = when (AudioRouter.currentMode(this)) {
+            AudioOutputMode.LOOPBACK -> 1
+            AudioOutputMode.SPEAKER -> 2
+            AudioOutputMode.AUTO -> 0
+        }
+        spinner(loopbackCard, outModes, outModeIdx) { pos ->
+            val mode = when (pos) {
+                1 -> AudioOutputMode.LOOPBACK.name
+                2 -> AudioOutputMode.SPEAKER.name
+                else -> AudioOutputMode.AUTO.name
+            }
+            Prefs.putString(this, Prefs.AUDIO_OUTPUT_MODE, mode)
+            refreshLoopbackHardwareUi()
+        }
+        val initLoopVol = Prefs.getInt(this, Prefs.LOOPBACK_VOLUME_PCT, 80).coerceIn(25, 100)
+        loopbackVolLabel = label(loopbackCard, "লুপব্যাক ভলিউম লেভেল: ${initLoopVol}%", 13f, UiKit.TEXT_MUTED)
+        loopbackCard.addView(SeekBar(this).apply {
+            max = 75 // 25..100
+            progress = initLoopVol - 25
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
+                    val pct = 25 + p
+                    loopbackVolLabel.text = "লুপব্যাক ভলিউম লেভেল: ${pct}%"
+                    if (fromUser) Prefs.putInt(this@MainActivity, Prefs.LOOPBACK_VOLUME_PCT, pct)
+                }
+                override fun onStartTrackingTouch(s: SeekBar?) {}
+                override fun onStopTrackingTouch(s: SeekBar?) {}
+            })
+        })
+        check(loopbackCard, "লুপব্যাক অবস্থায় ভলিউম বুস্ট (+8dB)", Prefs.LOOPBACK_BOOST, false)
+        loopbackTestBtn = btn(loopbackCard, "🎙 লুপব্যাক কেবল টেস্ট (মাইক যাচাই)", UiKit.BtnStyle.TONAL) {
+            startLoopbackTest()
+        }
+        loopbackMeterBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progress = 0
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(8)
+            ).apply { setMargins(0, dp(6), 0, dp(4)) }
+        }
+        loopbackCard.addView(loopbackMeterBar)
+        loopbackTestResult = label(loopbackCard, "", 12f, UiKit.TEXT_MUTED).apply {
+            visibility = View.GONE
+        }
 
         val recCard = cardIcon(
             tabVoice, "🎙",
@@ -2134,7 +2219,12 @@ class MainActivity : Activity() {
         super.onResume()
         AppLog.addListener(logListener)
         IncomingAiAgent.addListener(aiLogListener)
+        try {
+            getSystemService(AudioManager::class.java)
+                ?.registerAudioDeviceCallback(audioDeviceCallback, handler)
+        } catch (_: Exception) {}
         handler.post(ticker)
+        refreshLoopbackHardwareUi()
         refreshRecordings()
         refreshAiCallLogs()
         refreshSimList()
@@ -2154,8 +2244,87 @@ class MainActivity : Activity() {
         super.onPause()
         AppLog.removeListener(logListener)
         IncomingAiAgent.removeListener(aiLogListener)
+        try {
+            getSystemService(AudioManager::class.java)
+                ?.unregisterAudioDeviceCallback(audioDeviceCallback)
+        } catch (_: Exception) {}
+        LoopbackMicTester.stop()
         handler.removeCallbacks(ticker)
         Prefs.putString(this, Prefs.TEMPLATE, templateField.text.toString())
+    }
+
+    private fun refreshLoopbackHardwareUi() {
+        if (!::loopbackHwPill.isInitialized) return
+        val hw = AudioRouter.inspectHardware(this)
+        val mode = AudioRouter.currentMode(this)
+        val text = when {
+            mode == AudioOutputMode.SPEAKER -> "🔈 মোড: শুধু ফোনের স্পিকার"
+            hw.connected -> hw.labelBn
+            mode == AudioOutputMode.LOOPBACK -> "⚠ লুপব্যাক কেবল লাগানো নেই (ফোন স্পিকারে চলবে)"
+            else -> hw.labelBn
+        }
+        val activeWired = hw.connected && mode != AudioOutputMode.SPEAKER
+        loopbackHwPill.text = text
+        loopbackHwPill.background = UiKit.rounded(
+            when {
+                activeWired -> UiKit.PRIMARY_SOFT
+                mode == AudioOutputMode.LOOPBACK && !hw.connected -> UiKit.WARN_BG
+                else -> UiKit.SURFACE_SUBTLE
+            },
+            dp(16).toFloat()
+        )
+        loopbackHwPill.setTextColor(
+            when {
+                activeWired -> UiKit.PRIMARY_SOFT_TEXT
+                mode == AudioOutputMode.LOOPBACK && !hw.connected -> UiKit.WARN_TEXT
+                else -> UiKit.TEXT_SECONDARY
+            }
+        )
+    }
+
+    private fun startLoopbackTest() {
+        if (CallEngine.busy || VoicePlayer.callPlaying) {
+            toast("কল চলছে — কল শেষ হলে কেবল টেস্ট করুন")
+            return
+        }
+        if (LoopbackMicTester.isRunning()) {
+            LoopbackMicTester.stop()
+            if (::loopbackTestBtn.isInitialized) {
+                loopbackTestBtn.isEnabled = true
+                loopbackTestBtn.text = "🎙 লুপব্যাক কেবল টেস্ট (মাইক যাচাই)"
+            }
+            return
+        }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_LOOPBACK_TEST_AUDIO)
+            return
+        }
+        refreshLoopbackHardwareUi()
+        loopbackMeterBar.visibility = View.VISIBLE
+        loopbackMeterBar.progress = 0
+        loopbackTestResult.visibility = View.VISIBLE
+        loopbackTestResult.setTextColor(UiKit.TEXT_SECONDARY)
+        loopbackTestResult.text = "টেস্ট চলছে… মাইকের সিগন্যাল মাপা হচ্ছে"
+        loopbackTestBtn.isEnabled = false
+        loopbackTestBtn.text = "⏳ টেস্ট চলছে…"
+        LoopbackMicTester.startTest(
+            this,
+            onLevelPct = { pct ->
+                if (::loopbackMeterBar.isInitialized) loopbackMeterBar.progress = pct
+            },
+            onFinished = { ok, msg ->
+                if (::loopbackTestBtn.isInitialized) {
+                    loopbackTestBtn.isEnabled = true
+                    loopbackTestBtn.text = "🎙 লুপব্যাক কেবল টেস্ট (মাইক যাচাই)"
+                }
+                if (::loopbackMeterBar.isInitialized) loopbackMeterBar.progress = 0
+                if (::loopbackTestResult.isInitialized) {
+                    loopbackTestResult.visibility = View.VISIBLE
+                    loopbackTestResult.setTextColor(if (ok) UiKit.PRIMARY_SOFT_TEXT else UiKit.WARN_TEXT)
+                    loopbackTestResult.text = msg
+                }
+            }
+        )
     }
 
     // ------------------------------------------------ অবস্থা/প্রগ্রেস
@@ -4036,6 +4205,12 @@ class MainActivity : Activity() {
                 toast("মাইক অনুমতি পাওয়া গেছে — এখন Gemini কলারের কথা শুনতে পারবে ✓")
             } else {
                 toast("মাইক অনুমতি না দিলে Gemini কলারের কথা শুনতে পারবে না")
+            }
+        } else if (requestCode == REQ_LOOPBACK_TEST_AUDIO) {
+            if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+                startLoopbackTest()
+            } else {
+                toast("কেবল টেস্টের জন্য মাইক অনুমতি প্রয়োজন")
             }
         }
     }

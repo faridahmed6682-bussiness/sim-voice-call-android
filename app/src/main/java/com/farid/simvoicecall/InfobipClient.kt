@@ -42,9 +42,20 @@ object InfobipClient {
         }
     }
 
-    /** বাংলাদেশি বা আন্তর্জাতিক নম্বরকে E.164 ডিজিটে (+ ছাড়া) রূপান্তর করে। */
+    private fun asciiDigits(raw: String): String {
+        val sb = StringBuilder(raw.length)
+        for (c in raw) {
+            when (c) {
+                in '0'..'9' -> sb.append(c)
+                in '০'..'৯' -> sb.append(('0'.code + (c.code - '০'.code)).toChar())
+            }
+        }
+        return sb.toString()
+    }
+
+    /** বাংলাদেশি বা আন্তর্জাতিক নম্বরকে (বাংলা/ইংরেজি ডিজিট) E.164 ডিজিটে (+ ছাড়া) রূপান্তর করে। */
     fun normalizePhone(raw: String): String? {
-        val digits = raw.filter { it.isDigit() }
+        val digits = asciiDigits(raw)
         if (digits.isEmpty()) return null
         val normalized = when {
             digits.startsWith("00") && digits.length > 10 -> digits.drop(2)
@@ -63,7 +74,7 @@ object InfobipClient {
         audioFileUrl: String = ""
     ): String {
         val msg = linkedMapOf<String, Any?>("to" to to)
-        val cleanFrom = from.filter { it.isDigit() }
+        val cleanFrom = asciiDigits(from)
         if (cleanFrom.length in 6..15) {
             msg["from"] = cleanFrom
         }
@@ -96,7 +107,13 @@ object InfobipClient {
         }
         val reqErr = root?.get("requestError") as? Map<*, *>
         val svcEx = reqErr?.get("serviceException") as? Map<*, *>
-        val detail = svcEx?.get("text")?.toString().orEmpty()
+        val baseText = svcEx?.get("text")?.toString().orEmpty()
+        val valErrors = svcEx?.get("validationErrors") as? Map<*, *>
+        val valSummary = valErrors?.entries?.take(2)?.joinToString("; ") { (k, v) ->
+            val vText = (v as? List<*>)?.joinToString(", ") ?: v?.toString().orEmpty()
+            "$k: $vText"
+        }.orEmpty()
+        val detail = listOf(baseText, valSummary).filter { it.isNotBlank() }.joinToString(" — ")
         val msg = friendlyError(code, detail)
         throw InfobipError(code, msg)
     }
@@ -129,6 +146,12 @@ object InfobipClient {
             ?: throw InfobipError(400, "সঠিক Infobip Base URL দিন (যেমন https://xxxxx.api.infobip.com)")
         val cleanKey = apiKey.trim()
         if (cleanKey.isEmpty()) throw InfobipError(401, "আগে Infobip API key সেভ করুন")
+        val normalizedFrom = normalizePhone(fromRaw)
+            ?: if (asciiDigits(fromRaw).length in 6..15) asciiDigits(fromRaw)
+            else throw InfobipError(
+                400,
+                "From নম্বর (Sender ID) দিন — Infobip পোর্টালের Voice টেস্ট পেজে দেখানো নম্বরটি (যেমন 442032864231)"
+            )
         val to = normalizePhone(toRaw)
             ?: throw InfobipError(400, "সঠিক প্রাপকের নম্বর দিন (যেমন 017XXXXXXXX বা 88017XXXXXXXX)")
         val cleanAudio = audioFileUrl.trim()
@@ -139,7 +162,7 @@ object InfobipClient {
             throw InfobipError(400, "মেসেজ লিখুন অথবা MP3/WAV Audio URL দিন")
         }
         val payload = buildVoicePayload(
-            from = fromRaw,
+            from = normalizedFrom,
             to = to,
             text = text,
             language = language,

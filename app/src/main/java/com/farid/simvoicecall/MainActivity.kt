@@ -1662,7 +1662,7 @@ class MainActivity : Activity() {
         }
         infobipFromField = field(
             infobipCard,
-            "From নম্বর / Caller ID (ঐচ্ছিক, যেমন 442032864231)",
+            "From নম্বর / Sender (আবশ্যিক — পোর্টালে পাবেন, যেমন 442032864231)",
             Prefs.getString(this, Prefs.INFOBIP_FROM, "")
         )
         infobipToField = field(

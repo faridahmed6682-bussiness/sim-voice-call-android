@@ -481,6 +481,7 @@ class CoreTest {
         assertEquals(null, InfobipClient.normalizeBaseUrl("   "))
 
         assertEquals("8801712345678", InfobipClient.normalizePhone("01712-345 678"))
+        assertEquals("8801712345678", InfobipClient.normalizePhone("০১৭১২-৩৪৫৬৭৮"))
         assertEquals("8801712345678", InfobipClient.normalizePhone("+8801712345678"))
         assertEquals("442032864231", InfobipClient.normalizePhone("00442032864231"))
         assertEquals(null, InfobipClient.normalizePhone("1234"))
@@ -516,5 +517,16 @@ class CoreTest {
         assertTrue(okResp.ok)
         assertEquals("mid-1", okResp.messageId)
         assertEquals("PENDING_ACCEPTED", okResp.statusName)
+
+        var errMsg = ""
+        try {
+            InfobipClient.parseResponse(
+                400,
+                """{"requestError":{"serviceException":{"text":"Invalid request","validationErrors":{"messages[0].from":["must not be blank"]}}}}"""
+            )
+        } catch (e: InfobipClient.InfobipError) {
+            errMsg = e.message.orEmpty()
+        }
+        assertTrue(errMsg.contains("messages[0].from"))
     }
 }

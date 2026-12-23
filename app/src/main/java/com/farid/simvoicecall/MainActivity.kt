@@ -155,6 +155,15 @@ class MainActivity : Activity() {
     private lateinit var elevenVoiceSpinner: Spinner
     private lateinit var elevenStabilityLabel: TextView
     private lateinit var elevenSimilarityLabel: TextView
+    private lateinit var infobipBaseUrlField: EditText
+    private lateinit var infobipApiKeyField: EditText
+    private lateinit var infobipKeyStatus: TextView
+    private lateinit var infobipFromField: EditText
+    private lateinit var infobipToField: EditText
+    private lateinit var infobipAudioUrlField: EditText
+    private lateinit var infobipMsgField: EditText
+    private lateinit var infobipResultText: TextView
+    private lateinit var infobipTestBtn: Button
     private var elevenVoices: List<ElevenLabsClient.VoiceItem> = emptyList()
     private var elevenSpinnerReady = false
     private var geminiTextModels: List<String> = GeminiClient.FALLBACK_TEXT_MODELS
@@ -199,7 +208,7 @@ class MainActivity : Activity() {
         INCOMING_AI("ইনকামিং AI সেটিংস", "অটো-রিসিভ ও কণ্ঠ", R.drawable.ic_voice),
         AI_LOGS("AI কল সারাংশ", "সারাংশ ও SMS", R.drawable.ic_log),
         VIP_DNC("VIP ও ব্লক লিস্ট", "বাইপাস, ব্লক ও SMS", R.drawable.ic_shield),
-        SERVER_MODE("সার্ভার অর্ডার মোড", "অর্ডার অটো কল", R.drawable.ic_server),
+        SERVER_MODE("সার্ভার ও Infobip API", "অর্ডার অটো কল ও টেস্ট API", R.drawable.ic_server),
         BACKUP_SAFETY("ব্যাকআপ, সেফটি ও থিম", "থিম, সেফটি ও ব্যাকআপ", R.drawable.ic_backup),
         AUTO_UPDATE("অটো আপডেট", "সংস্করণ যাচাই", R.drawable.ic_update),
         LIVE_LOG("লাইভ লগ", "সিস্টেম ইভেন্ট", R.drawable.ic_log)
@@ -1005,6 +1014,9 @@ class MainActivity : Activity() {
         loopbackTestBtn = btn(loopbackCard, "🎙 লুপব্যাক কেবল টেস্ট (মাইক যাচাই)", UiKit.BtnStyle.TONAL) {
             startLoopbackTest()
         }
+        btn(loopbackCard, "☁️ Infobip ডিজিটাল টেস্ট কল (API)", UiKit.BtnStyle.OUTLINE) {
+            openSubPage(SubPage.SERVER_MODE)
+        }
         loopbackMeterBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 100
             progress = 0
@@ -1595,6 +1607,166 @@ class MainActivity : Activity() {
             AutoCallService.sendAction(this, AutoCallService.ACTION_STOP)
         }
         btn(serverCard, "শেষ অর্ডার ম্যানুয়াল কনফার্ম", UiKit.BtnStyle.OUTLINE) { manualConfirm() }
+
+        val infobipCard = cardVecIcon(
+            subContents.getValue(SubPage.SERVER_MODE), R.drawable.ic_voice,
+            "Infobip Voice API (ডিজিটাল টেস্ট কল)",
+            "ফ্রি ট্রায়ালে ১৫টি কল (শুধু ভেরিফাই করা নম্বরে) — ১০০% ক্লিয়ার ডিজিটাল ভয়েস",
+            UiKit.TEAL_SOFT, UiKit.TEAL
+        )
+        infobipKeyStatus = label(
+            infobipCard,
+            if (SecureStore.hasInfobipKey(this)) "✅ Infobip API key সেভ আছে (এনক্রিপ্টেড)"
+            else "Infobip API key সেভ নেই — পোর্টাল থেকে Base URL ও API key বসান",
+            12f,
+            if (SecureStore.hasInfobipKey(this)) UiKit.PRIMARY_SOFT_TEXT else UiKit.TEXT_MUTED
+        )
+        infobipBaseUrlField = field(
+            infobipCard,
+            "Infobip Base URL (যেমন https://xxxxx.api.infobip.com)",
+            Prefs.getString(this, Prefs.INFOBIP_BASE_URL, "")
+        )
+        infobipApiKeyField = field(
+            infobipCard,
+            if (SecureStore.hasInfobipKey(this)) "নতুন Infobip API key (বদলাতে লিখুন)"
+            else "Infobip API key",
+            password = true
+        )
+        val ibKeyRow = UiKit.buttonRow(this, infobipCard)
+        btn(ibKeyRow, "API key ও URL সেভ", UiKit.BtnStyle.TONAL, weight = 1f) {
+            val baseRaw = infobipBaseUrlField.text.toString().trim()
+            val normalizedBase = InfobipClient.normalizeBaseUrl(baseRaw)
+            if (normalizedBase == null) {
+                toast("সঠিক https:// Infobip Base URL লিখুন")
+                return@btn
+            }
+            Prefs.putString(this, Prefs.INFOBIP_BASE_URL, normalizedBase)
+            infobipBaseUrlField.setText(normalizedBase)
+            val key = infobipApiKeyField.text.toString().trim()
+            if (key.isNotEmpty()) {
+                SecureStore.saveInfobipKey(this, key)
+                infobipApiKeyField.setText("")
+            }
+            val hasKey = SecureStore.hasInfobipKey(this)
+            infobipKeyStatus.text = if (hasKey) "✅ Infobip API key সেভ আছে (এনক্রিপ্টেড)"
+            else "Base URL সেভ হয়েছে — এবার API key লিখুন"
+            infobipKeyStatus.setTextColor(if (hasKey) UiKit.PRIMARY_SOFT_TEXT else UiKit.WARN_TEXT)
+            toast(if (hasKey) "Infobip সেটিংস সেভ হয়েছে" else "Base URL সেভ হয়েছে, API key বাকি")
+        }
+        btn(ibKeyRow, "মুছুন", UiKit.BtnStyle.DANGER_SOFT, weight = 0.6f) {
+            SecureStore.removeInfobipKey(this)
+            infobipApiKeyField.setText("")
+            infobipKeyStatus.text = "Infobip API key মুছে ফেলা হয়েছে"
+            infobipKeyStatus.setTextColor(UiKit.TEXT_MUTED)
+            toast("Infobip API key মুছে ফেলা হয়েছে")
+        }
+        infobipFromField = field(
+            infobipCard,
+            "From নম্বর / Caller ID (ঐচ্ছিক, যেমন 442032864231)",
+            Prefs.getString(this, Prefs.INFOBIP_FROM, "")
+        )
+        infobipToField = field(
+            infobipCard,
+            "To নম্বর (ভেরিফাই করা নম্বর, যেমন 017XXXXXXXX)",
+            Prefs.getString(this, Prefs.INFOBIP_TO, "")
+        )
+        label(infobipCard, "ভয়েস ভাষা (TTS):", 13f, UiKit.TEXT_MUTED)
+        val ibLangs = InfobipClient.LANGUAGES
+        val savedIbLang = Prefs.getString(this, Prefs.INFOBIP_LANG, ibLangs[0].first)
+        spinner(
+            infobipCard,
+            ibLangs.map { it.second },
+            ibLangs.indexOfFirst { it.first == savedIbLang }.coerceAtLeast(0)
+        ) { pos ->
+            ibLangs.getOrNull(pos)?.let { Prefs.putString(this, Prefs.INFOBIP_LANG, it.first) }
+        }
+        infobipMsgField = field(
+            infobipCard,
+            "টেস্ট ভয়েস মেসেজ (বাংলা/English TTS)",
+            Prefs.getString(
+                this,
+                Prefs.INFOBIP_MESSAGE,
+                "আসসালামু আলাইকুম। মুনসি স্টোর থেকে আপনার অর্ডার কনফার্ম করার জন্য কল করেছি। ধন্যবাদ।"
+            ),
+            multiline = true
+        )
+        infobipAudioUrlField = field(
+            infobipCard,
+            "অথবা পাবলিক MP3/WAV URL (ঐচ্ছিক, https://... — দিলে এটাই বাজবে)",
+            Prefs.getString(this, Prefs.INFOBIP_AUDIO_URL, "")
+        )
+        infobipResultText = label(infobipCard, "", 12f, UiKit.TEXT_MUTED).apply {
+            visibility = View.GONE
+        }
+        infobipTestBtn = btn(infobipCard, "📞 Infobip ডিজিটাল টেস্ট কল পাঠান", UiKit.BtnStyle.PRIMARY) {
+            val baseInput = infobipBaseUrlField.text.toString().trim()
+            val typedKey = infobipApiKeyField.text.toString().trim()
+            val key = if (typedKey.isNotEmpty()) {
+                SecureStore.saveInfobipKey(this, typedKey)
+                infobipApiKeyField.setText("")
+                infobipKeyStatus.text = "✅ Infobip API key সেভ আছে (এনক্রিপ্টেড)"
+                infobipKeyStatus.setTextColor(UiKit.PRIMARY_SOFT_TEXT)
+                typedKey
+            } else {
+                SecureStore.infobipKey(this)
+            }
+            val fromRaw = infobipFromField.text.toString().trim()
+            val toRaw = infobipToField.text.toString().trim()
+            val msgText = infobipMsgField.text.toString().trim()
+            val audioUrl = infobipAudioUrlField.text.toString().trim()
+            val lang = Prefs.getString(this, Prefs.INFOBIP_LANG, "bn-BD")
+            val gender = if (VoiceGenderLogic.fromPref(
+                    Prefs.getString(this, Prefs.OUTGOING_VOICE_GENDER, "FEMALE")
+                ) == VoiceGender.MALE
+            ) "male" else "female"
+
+            Prefs.putString(this, Prefs.INFOBIP_BASE_URL, baseInput)
+            Prefs.putString(this, Prefs.INFOBIP_FROM, fromRaw)
+            Prefs.putString(this, Prefs.INFOBIP_TO, toRaw)
+            Prefs.putString(this, Prefs.INFOBIP_MESSAGE, msgText)
+            Prefs.putString(this, Prefs.INFOBIP_AUDIO_URL, audioUrl)
+
+            infobipTestBtn.isEnabled = false
+            infobipTestBtn.text = "⏳ Infobip কল পাঠানো হচ্ছে…"
+            infobipResultText.visibility = View.VISIBLE
+            infobipResultText.setTextColor(UiKit.TEXT_SECONDARY)
+            infobipResultText.text = "অনুরোধ পাঠানো হচ্ছে…"
+
+            Thread {
+                try {
+                    val res = InfobipClient.sendVoiceCall(
+                        baseUrlRaw = baseInput,
+                        apiKey = key,
+                        fromRaw = fromRaw,
+                        toRaw = toRaw,
+                        text = msgText,
+                        language = lang,
+                        gender = gender,
+                        audioFileUrl = audioUrl
+                    )
+                    val summary = "✅ কল পাঠানো হয়েছে (${res.statusName}): ${res.description}" +
+                        if (res.messageId.isNotBlank()) "\nID: ${res.messageId}" else ""
+                    AppLog.add(this, "Infobip টেস্ট কল সফল: ${res.statusName}")
+                    handler.post {
+                        infobipTestBtn.isEnabled = true
+                        infobipTestBtn.text = "📞 Infobip ডিজিটাল টেস্ট কল পাঠান"
+                        infobipResultText.setTextColor(UiKit.PRIMARY_SOFT_TEXT)
+                        infobipResultText.text = summary
+                        toast("Infobip টেস্ট কল পাঠানো হয়েছে")
+                    }
+                } catch (e: Exception) {
+                    val errMsg = "❌ ${e.message ?: "কল পাঠানো যায়নি"}"
+                    AppLog.add(this, "Infobip কল ব্যর্থ: ${e.message ?: "unknown"}")
+                    handler.post {
+                        infobipTestBtn.isEnabled = true
+                        infobipTestBtn.text = "📞 Infobip ডিজিটাল টেস্ট কল পাঠান"
+                        infobipResultText.setTextColor(UiKit.WARN_TEXT)
+                        infobipResultText.text = errMsg
+                        toast(e.message ?: "Infobip কল ব্যর্থ")
+                    }
+                }
+            }.start()
+        }
 
         val geminiCard = cardVecIcon(
             subContents.getValue(SubPage.GEMINI_KEYS), R.drawable.ic_ai,

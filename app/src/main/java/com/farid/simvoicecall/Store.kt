@@ -97,6 +97,12 @@ object Prefs {
     const val LOOPBACK_BOOST_DB = "loopbackBoostDb"       // 0..15 dB
     const val LOOPBACK_LIMITER = "loopbackLimiter"        // Boolean (anti-clipping)
     const val LOOPBACK_ACCESSIBILITY_STREAM = "loopbackAccessibilityStream" // Boolean (bypass in-call media ducking)
+    const val INFOBIP_BASE_URL = "infobipBaseUrl"
+    const val INFOBIP_FROM = "infobipFrom"
+    const val INFOBIP_TO = "infobipTo"
+    const val INFOBIP_LANG = "infobipLang"
+    const val INFOBIP_AUDIO_URL = "infobipAudioUrl"
+    const val INFOBIP_MESSAGE = "infobipMessage"
 
     fun calledOrderIds(ctx: Context): MutableSet<String> =
         (p(ctx).getStringSet(CALLED_ORDER_IDS, emptySet()) ?: emptySet()).toMutableSet()
@@ -144,9 +150,15 @@ object SecureStore {
     fun hasElevenKey(ctx: Context): Boolean = elevenKey(ctx).isNotEmpty()
     fun removeElevenKey(ctx: Context) = saveSecret(ctx, ELEVEN_KEY, "")
 
+    fun saveInfobipKey(ctx: Context, plain: String) = saveSecret(ctx, INFOBIP_KEY, plain)
+    fun infobipKey(ctx: Context): String = secret(ctx, INFOBIP_KEY)
+    fun hasInfobipKey(ctx: Context): Boolean = infobipKey(ctx).isNotEmpty()
+    fun removeInfobipKey(ctx: Context) = saveSecret(ctx, INFOBIP_KEY, "")
+
     private const val GEMINI_KEY = "geminiKeyEnc"
     private const val GEMINI_POOL_KEY = "geminiKeyPoolEnc"
     private const val ELEVEN_KEY = "elevenKeyEnc"
+    private const val INFOBIP_KEY = "infobipKeyEnc"
 
     private fun saveSecret(ctx: Context, name: String, plain: String) {
         if (plain.isBlank()) {

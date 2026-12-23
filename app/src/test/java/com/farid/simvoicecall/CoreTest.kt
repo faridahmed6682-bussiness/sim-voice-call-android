@@ -473,4 +473,48 @@ class CoreTest {
         assertTrue(AudioRouteLogic.boostLevelWarningBn(12).contains("জোরালো"))
         assertTrue(AudioRouteLogic.boostLevelWarningBn(15).contains("সর্বোচ্চ"))
     }
+
+    @Test fun infobipClientHelpers() {
+        assertEquals("https://abc123.api.infobip.com", InfobipClient.normalizeBaseUrl("abc123.api.infobip.com/"))
+        assertEquals("https://api.infobip.com", InfobipClient.normalizeBaseUrl("https://api.infobip.com/tts/3"))
+        assertEquals(null, InfobipClient.normalizeBaseUrl("http://api.infobip.com"))
+        assertEquals(null, InfobipClient.normalizeBaseUrl("   "))
+
+        assertEquals("8801712345678", InfobipClient.normalizePhone("01712-345 678"))
+        assertEquals("8801712345678", InfobipClient.normalizePhone("+8801712345678"))
+        assertEquals("442032864231", InfobipClient.normalizePhone("00442032864231"))
+        assertEquals(null, InfobipClient.normalizePhone("1234"))
+
+        val ttsPayload = InfobipClient.buildVoicePayload(
+            from = "442032864231",
+            to = "8801712345678",
+            text = "হ্যালো",
+            language = "bn-BD",
+            gender = "female"
+        )
+        assertTrue(ttsPayload.contains("\"to\":\"8801712345678\""))
+        assertTrue(ttsPayload.contains("\"from\":\"442032864231\""))
+        assertTrue(ttsPayload.contains("\"language\":\"bn-BD\""))
+        assertTrue(ttsPayload.contains("\"gender\":\"female\""))
+        assertTrue(!ttsPayload.contains("audioFileUrl"))
+
+        val audioPayload = InfobipClient.buildVoicePayload(
+            from = "",
+            to = "8801712345678",
+            text = "ignored",
+            language = "bn-BD",
+            gender = "male",
+            audioFileUrl = "https://example.com/voice.mp3"
+        )
+        assertTrue(audioPayload.contains("\"audioFileUrl\":\"https://example.com/voice.mp3\""))
+        assertTrue(!audioPayload.contains("\"from\""))
+
+        val okResp = InfobipClient.parseResponse(
+            200,
+            """{"messages":[{"to":"8801712345678","messageId":"mid-1","status":{"name":"PENDING_ACCEPTED","description":"Message accepted"}}]}"""
+        )
+        assertTrue(okResp.ok)
+        assertEquals("mid-1", okResp.messageId)
+        assertEquals("PENDING_ACCEPTED", okResp.statusName)
+    }
 }

@@ -110,7 +110,7 @@ object AudioRouter {
         Prefs.getBool(ctx, Prefs.LOOPBACK_LIMITER, false)
 
     fun useAccessibilityStreamForLoopback(ctx: Context): Boolean =
-        isWiredLoopbackTarget(ctx) && Prefs.getBool(ctx, Prefs.LOOPBACK_ACCESSIBILITY_STREAM, false)
+        Prefs.getBool(ctx, Prefs.LOOPBACK_ACCESSIBILITY_STREAM, false)
 
     fun lastTestWavFile(ctx: Context): java.io.File =
         java.io.File(ctx.cacheDir, "loopback_test.wav")

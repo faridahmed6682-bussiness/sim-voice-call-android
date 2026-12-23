@@ -390,7 +390,7 @@ object VoicePlayer {
         val pauseMs = (ctx?.let { Prefs.getInt(it, Prefs.TTS_PAUSE_MS, 250) } ?: 250)
             .toLong().coerceIn(150L, 1200L)
         val useClarityEq = ctx != null &&
-            AudioRouter.isWiredLoopbackTarget(ctx) &&
+            (AudioRouter.isWiredLoopbackTarget(ctx) || callPlaying) &&
             Prefs.getBool(ctx, Prefs.LOOPBACK_CLARITY_EQ, true)
         val useLimiter = ctx != null &&
             AudioRouter.isWiredLoopbackTarget(ctx) &&
@@ -405,7 +405,7 @@ object VoicePlayer {
         val gainMb = if (boostOn && ctx != null) {
             AudioRouteLogic.effectiveBoostGainMb(
                 route = AudioRouter.currentTargetRoute(ctx),
-                speakerGainMb = 800,
+                speakerGainMb = if (callPlaying) 1100 else 800,
                 loopbackBoostDb = AudioRouter.effectiveLoopbackBoostDb(ctx)
             )
         } else 0
@@ -488,7 +488,8 @@ object VoicePlayer {
                         val route = ctxNow?.let { AudioRouter.currentTargetRoute(it) }
                             ?: TargetCallRoute.SPEAKER
                         val loopbackDb = ctxNow?.let { AudioRouter.effectiveLoopbackBoostDb(it) } ?: 11
-                        val gainMb = AudioRouteLogic.effectiveBoostGainMb(route, 700, loopbackDb)
+                        val spkGain = if (callPlaying) 1100 else 700
+                        val gainMb = AudioRouteLogic.effectiveBoostGainMb(route, spkGain, loopbackDb)
                         if (gainMb > 0) {
                             try { enhancer?.release() } catch (_: Exception) {}
                             enhancer = null
@@ -500,7 +501,7 @@ object VoicePlayer {
                     } catch (e: Exception) { /* বুস্ট না হলেও চলবে */ }
                 }
                 val useClarityEq = lastCtx?.let {
-                    AudioRouter.isWiredLoopbackTarget(it) &&
+                    (AudioRouter.isWiredLoopbackTarget(it) || callPlaying) &&
                         Prefs.getBool(it, Prefs.LOOPBACK_CLARITY_EQ, true)
                 } == true
                 if (useClarityEq) {

@@ -167,6 +167,9 @@ class MainActivity : Activity() {
     private lateinit var infobipMsgField: EditText
     private lateinit var infobipResultText: TextView
     private lateinit var infobipTestBtn: Button
+    private lateinit var infobipVoiceSpinner: Spinner
+    private lateinit var infobipUploadSendBtn: Button
+    private var infobipVoiceItems: List<Recording> = emptyList()
     private var elevenVoices: List<ElevenLabsClient.VoiceItem> = emptyList()
     private var elevenSpinnerReady = false
     private var geminiTextModels: List<String> = GeminiClient.FALLBACK_TEXT_MODELS
@@ -435,6 +438,7 @@ class MainActivity : Activity() {
             SubPage.GEMINI_KEYS -> refreshGeminiKeys()
             SubPage.VIP_DNC -> { refreshVipStatus(); refreshDncStatus() }
             SubPage.LIVE_LOG -> refreshLog()
+            SubPage.SERVER_MODE -> refreshInfobipVoices()
             else -> {}
         }
         syncBackCallback()
@@ -1799,6 +1803,7 @@ class MainActivity : Activity() {
             infobipToField.setText(req.to)
 
             infobipTestBtn.isEnabled = false
+            infobipUploadSendBtn.isEnabled = false
             infobipTestBtn.text = "⏳ Infobip কল পাঠানো হচ্ছে…"
             infobipResultText.visibility = View.VISIBLE
             infobipResultText.setTextColor(UiKit.TEXT_SECONDARY)
@@ -1820,6 +1825,7 @@ class MainActivity : Activity() {
                     AppLog.add(this, "Infobip টেস্ট কল সফল: ${res.statusName}")
                     handler.post {
                         infobipTestBtn.isEnabled = true
+                        infobipUploadSendBtn.isEnabled = true
                         infobipTestBtn.text = "📞 Infobip ডিজিটাল টেস্ট কল পাঠান"
                         infobipResultText.setTextColor(UiKit.PRIMARY_SOFT_TEXT)
                         infobipResultText.text = summary
@@ -1833,6 +1839,7 @@ class MainActivity : Activity() {
                     AppLog.add(this, "Infobip কল ব্যর্থ: $safeErr")
                     handler.post {
                         infobipTestBtn.isEnabled = true
+                        infobipUploadSendBtn.isEnabled = true
                         infobipTestBtn.text = "📞 Infobip ডিজিটাল টেস্ট কল পাঠান"
                         infobipResultText.setTextColor(UiKit.WARN_TEXT)
                         infobipResultText.text = "❌ $safeErr"
@@ -1841,6 +1848,129 @@ class MainActivity : Activity() {
                 }
             }.start()
         }
+
+        UiKit.divider(this, infobipCard)
+        label(infobipCard, "🎙️ অ্যাপের তৈরি ভয়েস সরাসরি পাঠান (Infobip Calls API):", 13f, UiKit.TEXT_PRIMARY)
+        label(
+            infobipCard,
+            "WAV/MP3 ফরম্যাট ও ৪ MB-এর কম হতে হবে। API key-তে calls:manage ও calls:media:manage পারমিশন না থাকলে ভয়েস ট্যাবের '📤 শেয়ার' বাটন দিয়ে ফাইল এক্সপোর্ট করে উপরের Audio URL ঘরে পাবলিক লিংক বসান।",
+            11.5f,
+            UiKit.TEXT_MUTED
+        )
+        infobipVoiceSpinner = spinner(infobipCard, listOf("ভয়েস লোড হচ্ছে…"), 0) {}
+        btn(infobipCard, "↻ ভয়েস তালিকা রিফ্রেশ", UiKit.BtnStyle.OUTLINE) {
+            refreshInfobipVoices()
+            toast("ভয়েস তালিকা আপডেট হয়েছে")
+        }
+        infobipUploadSendBtn = btn(
+            infobipCard,
+            "🎙️ বাছাই করা ভয়েস আপলোড ও Infobip কল পাঠান",
+            UiKit.BtnStyle.TONAL
+        ) {
+            val selectedRec = infobipVoiceItems.getOrNull(infobipVoiceSpinner.selectedItemPosition)
+            if (selectedRec == null) {
+                toast("আগে ভয়েস ট্যাবে একটি রেকর্ডিং বা AI ভয়েস তৈরি করুন")
+                return@btn
+            }
+            val audioFile = Recordings.file(this, selectedRec)
+            val baseInput = infobipBaseUrlField.text.toString().trim()
+            val typedKey = infobipApiKeyField.text.toString().trim()
+            val candidateKey = if (typedKey.isNotEmpty()) typedKey else SecureStore.infobipKey(this)
+            val fromRaw = infobipFromField.text.toString().trim()
+            val toRaw = infobipToField.text.toString().trim()
+
+            // Validate fields + audio file BEFORE saving prefs or replacing encrypted API key.
+            val req = try {
+                val r = InfobipClient.validateRequest(
+                    baseUrlRaw = baseInput,
+                    apiKeyRaw = candidateKey,
+                    fromRaw = fromRaw,
+                    toRaw = toRaw,
+                    textRaw = "voice-file",
+                    languageRaw = "bn",
+                    audioFileUrlRaw = ""
+                )
+                InfobipClient.validateAudioFile(audioFile)
+                r
+            } catch (e: Exception) {
+                val errMsg = "❌ ${e.message ?: "ভয়েস বা তথ্য সঠিক নয়"}"
+                infobipResultText.visibility = View.VISIBLE
+                infobipResultText.setTextColor(UiKit.WARN_TEXT)
+                infobipResultText.text = errMsg
+                toast(e.message ?: "ভয়েস বা তথ্য সঠিক নয়")
+                return@btn
+            }
+
+            if (typedKey.isNotEmpty()) {
+                SecureStore.saveInfobipKey(this, req.apiKey)
+                infobipApiKeyField.setText("")
+                val tail = if (req.apiKey.length >= 4) req.apiKey.takeLast(4) else ""
+                val maskNote = if (tail.isNotEmpty()) " (••••$tail)" else ""
+                infobipKeyStatus.text = "✅ Infobip API key সেভ আছে (এনক্রিপ্টেড)$maskNote"
+                infobipKeyStatus.setTextColor(UiKit.PRIMARY_SOFT_TEXT)
+            }
+            Prefs.putString(this, Prefs.INFOBIP_BASE_URL, req.baseUrl)
+            Prefs.putString(this, Prefs.INFOBIP_FROM, req.from)
+            Prefs.putString(this, Prefs.INFOBIP_TO, req.to)
+            infobipBaseUrlField.setText(req.baseUrl)
+            infobipFromField.setText(req.from)
+            infobipToField.setText(req.to)
+
+            val cachedCfg = Prefs.getString(this, Prefs.INFOBIP_CALLS_CONFIG_ID, "")
+            infobipTestBtn.isEnabled = false
+            infobipUploadSendBtn.isEnabled = false
+            infobipUploadSendBtn.text = "⏳ ভয়েস আপলোড ও কল চলছে…"
+            infobipResultText.visibility = View.VISIBLE
+            infobipResultText.setTextColor(UiKit.TEXT_SECONDARY)
+            infobipResultText.text = "১/৪ অডিও আপলোড শুরু হচ্ছে…"
+
+            Thread {
+                try {
+                    val res = InfobipClient.sendRecordedVoiceCall(
+                        baseUrlRaw = req.baseUrl,
+                        apiKey = req.apiKey,
+                        fromRaw = req.from,
+                        toRaw = req.to,
+                        audioFile = audioFile,
+                        savedCallsConfigId = cachedCfg,
+                        onProgress = { msg ->
+                            handler.post {
+                                infobipResultText.setTextColor(UiKit.TEXT_SECONDARY)
+                                infobipResultText.text = msg
+                            }
+                        }
+                    )
+                    if (res.callsConfigurationId.isNotBlank()) {
+                        Prefs.putString(this, Prefs.INFOBIP_CALLS_CONFIG_ID, res.callsConfigurationId)
+                    }
+                    val summary = "✅ ${res.description}\nCall ID: ${res.callId}\nFile ID: ${res.fileId}"
+                    AppLog.add(this, "Infobip ভয়েস ফাইল কল সফল: ${selectedRec.name}")
+                    handler.post {
+                        infobipTestBtn.isEnabled = true
+                        infobipUploadSendBtn.isEnabled = true
+                        infobipUploadSendBtn.text = "🎙️ বাছাই করা ভয়েস আপলোড ও Infobip কল পাঠান"
+                        infobipResultText.setTextColor(UiKit.PRIMARY_SOFT_TEXT)
+                        infobipResultText.text = summary
+                        toast("আপনার তৈরি ভয়েস Infobip কলে বাজানো শুরু হয়েছে")
+                    }
+                } catch (e: Exception) {
+                    val safeErr = InfobipClient.sanitizeErrorDetail(
+                        e.message ?: "ভয়েস ফাইল পাঠানো যায়নি",
+                        req.apiKey
+                    )
+                    AppLog.add(this, "Infobip ভয়েস ফাইল কল ব্যর্থ: $safeErr")
+                    handler.post {
+                        infobipTestBtn.isEnabled = true
+                        infobipUploadSendBtn.isEnabled = true
+                        infobipUploadSendBtn.text = "🎙️ বাছাই করা ভয়েস আপলোড ও Infobip কল পাঠান"
+                        infobipResultText.setTextColor(UiKit.WARN_TEXT)
+                        infobipResultText.text = "❌ $safeErr"
+                        toast(safeErr)
+                    }
+                }
+            }.start()
+        }
+        refreshInfobipVoices()
 
         val geminiCard = cardVecIcon(
             subContents.getValue(SubPage.GEMINI_KEYS), R.drawable.ic_ai,
@@ -3340,13 +3470,63 @@ class MainActivity : Activity() {
                     refreshRecordings()
                 }
             }
+            val extraRow = UiKit.buttonRow(this, itemBox)
+            btn(extraRow, "📤 শেয়ার / সেভ", UiKit.BtnStyle.OUTLINE, weight = 1f) {
+                shareRecording(rec)
+            }
             if ((rec.source == "ai-tts" || rec.source == "gemini-tts" || rec.source == "elevenlabs") && rec.text.isNotBlank()) {
-                btn(itemBox, "✎ লেখা স্টুডিওতে আবার ব্যবহার", UiKit.BtnStyle.OUTLINE) {
+                btn(extraRow, "✎ লেখা স্টুডিওতে", UiKit.BtnStyle.OUTLINE, weight = 1f) {
                     studioText.setText(rec.text)
                     toast("লেখা স্টুডিওতে বসানো হয়েছে")
                 }
             }
             recordingsBox.addView(itemBox)
+        }
+        if (::infobipVoiceSpinner.isInitialized) refreshInfobipVoices()
+    }
+
+    private fun refreshInfobipVoices() {
+        if (!::infobipVoiceSpinner.isInitialized) return
+        val items = Recordings.list(this)
+        infobipVoiceItems = items
+        val labels = if (items.isEmpty()) {
+            listOf("কোনো ভয়েস সেভ নেই — ভয়েস ট্যাবে তৈরি করুন")
+        } else {
+            items.map { rec ->
+                val f = Recordings.file(this, rec)
+                val ext = f.extension.uppercase().ifBlank { "AUDIO" }
+                val kb = (f.length() / 1024L).coerceAtLeast(1L)
+                "${rec.name} ($ext · ${kb} KB)"
+            }
+        }
+        val adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, labels).apply {
+            setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        }
+        infobipVoiceSpinner.adapter = adapter
+        val selectedId = Prefs.getString(this, Prefs.RECORDING_ID, "")
+        val idx = items.indexOfFirst { it.id == selectedId }
+        if (idx >= 0) infobipVoiceSpinner.setSelection(idx)
+    }
+
+    private fun shareRecording(rec: Recording) {
+        try {
+            val file = Recordings.file(this, rec)
+            if (!file.exists() || file.length() <= 0L) {
+                toast("অডিও ফাইলটি পাওয়া যায়নি")
+                return
+            }
+            val uri = Uri.parse("content://com.farid.simvoicecall.share/${file.name}")
+            val mime = InfobipClient.audioMimeType(file.name)
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = mime
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_SUBJECT, rec.name)
+                clipData = ClipData.newRawUri(rec.name, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(Intent.createChooser(intent, "ভয়েস ফাইল শেয়ার / সেভ"))
+        } catch (e: Exception) {
+            toast("ভয়েস শেয়ার করা যায়নি: ${e.message}")
         }
     }
 

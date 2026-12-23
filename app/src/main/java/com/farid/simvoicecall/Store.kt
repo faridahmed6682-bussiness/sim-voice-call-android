@@ -103,6 +103,7 @@ object Prefs {
     const val INFOBIP_LANG = "infobipLang"
     const val INFOBIP_AUDIO_URL = "infobipAudioUrl"
     const val INFOBIP_MESSAGE = "infobipMessage"
+    const val INFOBIP_CALLS_CONFIG_ID = "infobipCallsConfigId"
 
     fun calledOrderIds(ctx: Context): MutableSet<String> =
         (p(ctx).getStringSet(CALLED_ORDER_IDS, emptySet()) ?: emptySet()).toMutableSet()

@@ -1,8 +1,12 @@
 package com.farid.simvoicecall
 
+import java.io.DataOutputStream
+import java.io.File
+import java.io.FileInputStream
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.UUID
 
 /**
  * ব্যবহারকারীর নিজের Infobip Base URL ও API key দিয়ে ডিজিটাল ভয়েস কল (TTS বা MP3/WAV URL)।
@@ -40,6 +44,25 @@ object InfobipClient {
     private val AUTH_HEADER_REGEX = Regex("(?i)(App|Bearer)\\s+[A-Za-z0-9._-]+")
     private val HEX_TOKEN_REGEX = Regex("\\b[0-9a-fA-F]{24,}(-[0-9a-fA-F]{4,}){0,4}\\b")
     private val REJECTED_GROUPS = setOf("REJECTED", "UNDELIVERABLE", "EXPIRED")
+    private val TERMINAL_CALL_STATES = setOf(
+        "FINISHED", "FAILED", "BUSY", "NO_ANSWER", "CANCELLED", "REJECTED", "DISCONNECTED"
+    )
+    const val MAX_AUDIO_BYTES = 4 * 1024 * 1024L
+    val SUPPORTED_AUDIO_EXTS = setOf("wav", "mp3", "m4a", "ogg", "aac")
+
+    data class CallsVoiceResult(
+        val ok: Boolean,
+        val fileId: String,
+        val callId: String,
+        val callsConfigurationId: String,
+        val description: String
+    )
+
+    interface CallsTransport {
+        fun get(url: String, authHeader: String): HttpResp
+        fun postJson(url: String, authHeader: String, body: String): HttpResp
+        fun postMultipartFile(url: String, authHeader: String, file: File, mimeType: String): HttpResp
+    }
 
     val LANGUAGES = listOf(
         "bn" to "বাংলা (bn)",
@@ -325,5 +348,317 @@ object InfobipClient {
             body = payload
         )
         return parseResponse(resp.code, resp.body, req.apiKey)
+    }
+
+    fun audioMimeType(fileName: String): String {
+        val ext = fileName.substringAfterLast('.', "").lowercase()
+        return when (ext) {
+            "mp3" -> "audio/mpeg"
+            "wav" -> "audio/wav"
+            "m4a", "mp4" -> "audio/mp4"
+            "ogg" -> "audio/ogg"
+            "aac" -> "audio/aac"
+            else -> "application/octet-stream"
+        }
+    }
+
+    /** Calls API আপলোডের আগে অডিও ফাইল (অস্তিত্ব, এক্সটেনশন, ৪ MB সীমা) যাচাই করে। */
+    fun validateAudioFile(file: File) {
+        if (!file.exists() || !file.isFile) {
+            throw InfobipError(400, "বাছাই করা অডিও ফাইলটি পাওয়া যায়নি")
+        }
+        val len = file.length()
+        if (len <= 0L) {
+            throw InfobipError(400, "অডিও ফাইলটি খালি")
+        }
+        if (len > MAX_AUDIO_BYTES) {
+            val mb = String.format(java.util.Locale.US, "%.2f", len / (1024.0 * 1024.0))
+            throw InfobipError(400, "অডিও ফাইলটি $mb MB — Infobip সর্বোচ্চ ৪ MB অনুমোদন করে")
+        }
+        val ext = file.name.substringAfterLast('.', "").lowercase()
+        if (ext !in SUPPORTED_AUDIO_EXTS) {
+            throw InfobipError(400, "অসমর্থিত ফরম্যাট (.$ext) — WAV/MP3/M4A/OGG/AAC দিন")
+        }
+    }
+
+    fun buildCallsCreatePayload(
+        callsConfigurationId: String,
+        to: String,
+        from: String = ""
+    ): String {
+        val cfg = callsConfigurationId.trim()
+        if (cfg.isEmpty()) {
+            throw InfobipError(400, "Calls Configuration ID পাওয়া যায়নি")
+        }
+        val validTo = normalizeBdMobile(to)
+            ?: throw InfobipError(400, "সঠিক বাংলাদেশি To নম্বর ছাড়া কল পাঠানো যাবে না")
+        val cleanFrom = normalizeOptionalFrom(from)
+            ?: throw InfobipError(400, "From নম্বর ঠিক নয় (ঐচ্ছিক — খালি রাখতে পারেন)")
+        val body = linkedMapOf<String, Any?>(
+            "callsConfigurationId" to cfg,
+            "endpoint" to linkedMapOf<String, Any?>(
+                "type" to "PHONE",
+                "phoneNumber" to validTo
+            )
+        )
+        if (cleanFrom.isNotEmpty()) {
+            body["from"] = cleanFrom
+        }
+        return MiniJson.stringify(body)
+    }
+
+    fun buildCallsPlayPayload(fileId: String, loopCount: Int = 1): String {
+        val cleanId = fileId.trim()
+        if (cleanId.isEmpty()) {
+            throw InfobipError(400, "আপলোড হওয়া ফাইলের ID পাওয়া যায়নি")
+        }
+        return MiniJson.stringify(
+            linkedMapOf<String, Any?>(
+                "loopCount" to loopCount.coerceIn(1, 5),
+                "content" to linkedMapOf<String, Any?>(
+                    "type" to "FILE",
+                    "fileId" to cleanId
+                )
+            )
+        )
+    }
+
+    private fun readHttpResp(conn: HttpURLConnection): HttpResp {
+        val code = conn.responseCode
+        val respBody = (if (code in 200..299) conn.inputStream else conn.errorStream)
+            ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+        return HttpResp(code, respBody)
+    }
+
+    private val defaultCallsTransport = object : CallsTransport {
+        override fun get(url: String, authHeader: String): HttpResp {
+            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 20_000
+                readTimeout = 25_000
+                instanceFollowRedirects = false
+                setRequestProperty("Authorization", authHeader)
+                setRequestProperty("Accept", "application/json")
+            }
+            return try { readHttpResp(conn) } finally { conn.disconnect() }
+        }
+
+        override fun postJson(url: String, authHeader: String, body: String): HttpResp {
+            return defaultTransport.postJson(url, authHeader, body)
+        }
+
+        override fun postMultipartFile(
+            url: String,
+            authHeader: String,
+            file: File,
+            mimeType: String
+        ): HttpResp {
+            val boundary = "----SimVoiceCall${UUID.randomUUID().toString().replace("-", "")}"
+            val safeName = file.name.replace(Regex("[\"\\r\\n]"), "_")
+            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                connectTimeout = 25_000
+                readTimeout = 60_000
+                instanceFollowRedirects = false
+                setRequestProperty("Authorization", authHeader)
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+            }
+            return try {
+                DataOutputStream(conn.outputStream).use { out ->
+                    out.writeBytes("--$boundary\r\n")
+                    out.writeBytes("Content-Disposition: form-data; name=\"file\"; filename=\"$safeName\"\r\n")
+                    out.writeBytes("Content-Type: $mimeType\r\n\r\n")
+                    FileInputStream(file).use { input ->
+                        val buf = ByteArray(8192)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            out.write(buf, 0, n)
+                        }
+                    }
+                    out.writeBytes("\r\n--$boundary--\r\n")
+                    out.flush()
+                }
+                readHttpResp(conn)
+            } finally {
+                conn.disconnect()
+            }
+        }
+    }
+
+    private fun parseOrThrowError(resp: HttpResp, apiKey: String, stepLabel: String): Map<*, *> {
+        val root = try { MiniJson.parse(resp.body) as? Map<*, *> } catch (_: Exception) { null }
+        if (resp.code in 200..299) {
+            return root ?: emptyMap<String, Any?>()
+        }
+        val reqErr = root?.get("requestError") as? Map<*, *>
+        val svcEx = reqErr?.get("serviceException") as? Map<*, *>
+        val baseText = svcEx?.get("text")?.toString().orEmpty()
+        val valErrors = svcEx?.get("validationErrors") as? Map<*, *>
+        val valSummary = valErrors?.entries?.joinToString("; ") { (k, v) ->
+            val vText = (v as? List<*>)?.joinToString(", ") ?: v?.toString().orEmpty()
+            "$k: $vText"
+        }.orEmpty()
+        val combined = listOf(baseText, valSummary).filter { it.isNotBlank() }.joinToString(" — ")
+        val detail = sanitizeErrorDetail(
+            if (combined.isNotBlank()) combined else resp.body.take(400),
+            apiKey
+        )
+        val extraHint = if (resp.code == 401 || resp.code == 403) {
+            " (Calls API-এর জন্য API key-তে calls:manage ও calls:media:manage পারমিশন লাগবে)"
+        } else ""
+        throw InfobipError(resp.code, "$stepLabel ব্যর্থ: ${friendlyError(resp.code, detail)}$extraHint")
+    }
+
+    private fun resolveCallsConfigurationId(
+        baseUrl: String,
+        authHeader: String,
+        apiKey: String,
+        transport: CallsTransport
+    ): String {
+        val listResp = transport.get("$baseUrl/calls/1/configurations", authHeader)
+        if (listResp.code in 200..299) {
+            val parsed = try { MiniJson.parse(listResp.body) } catch (_: Exception) { null }
+            val items = when (parsed) {
+                is Map<*, *> -> parsed["results"] as? List<*>
+                is List<*> -> parsed
+                else -> null
+            }
+            val existingId = (items?.firstOrNull() as? Map<*, *>)?.get("id")?.toString().orEmpty().trim()
+            if (existingId.isNotEmpty()) return existingId
+        } else if (listResp.code == 401 || listResp.code == 403) {
+            parseOrThrowError(listResp, apiKey, "Calls কনফিগ পড়া")
+        }
+        val createResp = transport.postJson(
+            "$baseUrl/calls/1/configurations",
+            authHeader,
+            MiniJson.stringify(linkedMapOf<String, Any?>("name" to "SIM Voice Call"))
+        )
+        val created = parseOrThrowError(createResp, apiKey, "Calls কনফিগ তৈরি")
+        val newId = created["id"]?.toString().orEmpty().trim()
+        if (newId.isEmpty()) {
+            throw InfobipError(createResp.code, "Calls কনফিগ তৈরি হয়েছে কিন্তু ID পাওয়া যায়নি")
+        }
+        return newId
+    }
+
+    /**
+     * অ্যাপের সেভ করা ভয়েস ফাইল Infobip Calls API-তে আপলোড করে কল পাঠায় ও রিসিভ হলে ফাইলটি বাজায়।
+     * ধাপ: POST /calls/1/files -> GET/POST /calls/1/configurations -> POST /calls/1/calls
+     *      -> poll GET /calls/1/calls/{callId} -> POST /calls/1/calls/{callId}/play
+     */
+    fun sendRecordedVoiceCall(
+        baseUrlRaw: String,
+        apiKey: String,
+        fromRaw: String,
+        toRaw: String,
+        audioFile: File,
+        savedCallsConfigId: String = "",
+        transport: CallsTransport = defaultCallsTransport,
+        pollIntervalMs: Long = 1500L,
+        maxWaitMs: Long = 65_000L,
+        sleepFn: (Long) -> Unit = { Thread.sleep(it) },
+        onProgress: (String) -> Unit = {}
+    ): CallsVoiceResult {
+        val req = validateRequest(
+            baseUrlRaw = baseUrlRaw,
+            apiKeyRaw = apiKey,
+            fromRaw = fromRaw,
+            toRaw = toRaw,
+            textRaw = "voice-file",
+            languageRaw = "bn",
+            audioFileUrlRaw = ""
+        )
+        validateAudioFile(audioFile)
+        val authHeader = "App ${req.apiKey}"
+
+        // 1. Upload audio file to Infobip Calls media storage
+        onProgress("১/৪ অডিও আপলোড হচ্ছে (${audioFile.name})…")
+        val uploadResp = transport.postMultipartFile(
+            url = "${req.baseUrl}/calls/1/files",
+            authHeader = authHeader,
+            file = audioFile,
+            mimeType = audioMimeType(audioFile.name)
+        )
+        val uploadMap = parseOrThrowError(uploadResp, req.apiKey, "অডিও আপলোড")
+        val fileId = (uploadMap["id"] ?: uploadMap["fileId"])?.toString().orEmpty().trim()
+        if (fileId.isEmpty()) {
+            throw InfobipError(uploadResp.code, "অডিও আপলোড হয়েছে কিন্তু fileId পাওয়া যায়নি")
+        }
+
+        // 2. Resolve or create Calls Configuration
+        onProgress("২/৪ Calls কনফিগ প্রস্তুত হচ্ছে…")
+        var configId = savedCallsConfigId.trim().ifEmpty {
+            resolveCallsConfigurationId(req.baseUrl, authHeader, req.apiKey, transport)
+        }
+
+        // 3. Create outbound call leg (retry once with fresh config if cached config returns 404)
+        onProgress("৩/৪ কল পাঠানো হচ্ছে — রিং হলে রিসিভ করুন…")
+        var callResp = transport.postJson(
+            url = "${req.baseUrl}/calls/1/calls",
+            authHeader = authHeader,
+            body = buildCallsCreatePayload(configId, req.to, req.from)
+        )
+        if (callResp.code == 404 && savedCallsConfigId.isNotBlank()) {
+            configId = resolveCallsConfigurationId(req.baseUrl, authHeader, req.apiKey, transport)
+            callResp = transport.postJson(
+                url = "${req.baseUrl}/calls/1/calls",
+                authHeader = authHeader,
+                body = buildCallsCreatePayload(configId, req.to, req.from)
+            )
+        }
+        val callMap = parseOrThrowError(callResp, req.apiKey, "কল শুরু")
+        val callId = (callMap["id"] ?: callMap["callId"])?.toString().orEmpty().trim()
+        if (callId.isEmpty()) {
+            throw InfobipError(callResp.code, "কল তৈরি হয়েছে কিন্তু callId পাওয়া যায়নি")
+        }
+
+        // 4. Poll until answered (ESTABLISHED / answerTime)
+        var elapsed = 0L
+        var lastState = callMap["state"]?.toString().orEmpty().uppercase().ifBlank { "CALLING" }
+        var answered = lastState == "ESTABLISHED" ||
+            callMap["answerTime"]?.toString().orEmpty().isNotBlank()
+        while (!answered && elapsed <= maxWaitMs) {
+            if (lastState in TERMINAL_CALL_STATES) {
+                throw InfobipError(409, "কল রিসিভ হয়নি বা কেটে গেছে ($lastState)")
+            }
+            if (elapsed > 0L) sleepFn(pollIntervalMs)
+            val statusResp = transport.get("${req.baseUrl}/calls/1/calls/$callId", authHeader)
+            if (statusResp.code == 404) {
+                throw InfobipError(404, "রিসিভ হওয়ার আগেই কল শেষ হয়ে গেছে (Call ID: $callId)")
+            }
+            val stMap = parseOrThrowError(statusResp, req.apiKey, "কলের অবস্থা যাচাই")
+            lastState = stMap["state"]?.toString().orEmpty().uppercase().ifBlank { lastState }
+            val answerTime = stMap["answerTime"]?.toString().orEmpty()
+            answered = lastState == "ESTABLISHED" || answerTime.isNotBlank()
+            if (!answered && lastState in TERMINAL_CALL_STATES) {
+                throw InfobipError(409, "কল রিসিভ হয়নি বা কেটে গেছে ($lastState)")
+            }
+            if (!answered) {
+                onProgress("৩/৪ কলের অপেক্ষা ($lastState)… রিসিভ করুন")
+            }
+            elapsed += pollIntervalMs
+        }
+        if (!answered) {
+            throw InfobipError(408, "নির্দিষ্ট সময়ে কল রিসিভ হয়নি (শেষ অবস্থা: $lastState)")
+        }
+
+        // 5. Play uploaded audio file on the established call
+        onProgress("৪/৪ আপনার তৈরি ভয়েস বাজানো হচ্ছে…")
+        val playResp = transport.postJson(
+            url = "${req.baseUrl}/calls/1/calls/$callId/play",
+            authHeader = authHeader,
+            body = buildCallsPlayPayload(fileId = fileId, loopCount = 1)
+        )
+        parseOrThrowError(playResp, req.apiKey, "ভয়েস প্লে")
+        return CallsVoiceResult(
+            ok = true,
+            fileId = fileId,
+            callId = callId,
+            callsConfigurationId = configId,
+            description = "কল রিসিভ হয়েছে ও '${audioFile.name}' বাজানো শুরু হয়েছে"
+        )
     }
 }

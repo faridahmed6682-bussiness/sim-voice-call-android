@@ -15,10 +15,20 @@ class ShareProvider : ContentProvider() {
 
     private fun fileFor(uri: Uri): File? {
         val name = uri.lastPathSegment ?: return null
-        if (name.contains("/") || name.contains("..")) return null
-        for (sub in listOf("exports", "updates")) {
-            val f = File(File(context?.cacheDir, sub), name)
-            if (f.exists()) return f
+        if (name.isBlank() || name.contains("/") || name.contains("\\") || name.contains("..")) return null
+        if (name != File(name).name) return null
+        val ctx = context ?: return null
+        val dirs = listOf(
+            File(ctx.cacheDir, "exports"),
+            File(ctx.cacheDir, "updates"),
+            File(ctx.filesDir, "recordings")
+        )
+        for (base in dirs) {
+            try {
+                val baseCanon = base.canonicalPath + File.separator
+                val f = File(base, name)
+                if (f.exists() && f.isFile && f.canonicalPath.startsWith(baseCanon)) return f
+            } catch (_: Exception) {}
         }
         return null
     }
@@ -36,9 +46,18 @@ class ShareProvider : ContentProvider() {
         return cursor
     }
 
-    override fun getType(uri: Uri): String =
-        if ((uri.lastPathSegment ?: "").endsWith(".apk"))
-            "application/vnd.android.package-archive" else "text/csv"
+    override fun getType(uri: Uri): String {
+        val lower = (uri.lastPathSegment ?: "").lowercase()
+        return when {
+            lower.endsWith(".apk") -> "application/vnd.android.package-archive"
+            lower.endsWith(".mp3") -> "audio/mpeg"
+            lower.endsWith(".wav") -> "audio/wav"
+            lower.endsWith(".m4a") || lower.endsWith(".mp4") -> "audio/mp4"
+            lower.endsWith(".ogg") -> "audio/ogg"
+            lower.endsWith(".aac") -> "audio/aac"
+            else -> "text/csv"
+        }
+    }
     override fun insert(uri: Uri, values: ContentValues?): Uri? = null
     override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
     override fun update(uri: Uri, values: ContentValues?, selection: String?,

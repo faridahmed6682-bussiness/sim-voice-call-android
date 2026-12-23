@@ -14,7 +14,9 @@ import android.content.pm.PackageManager
 import android.graphics.Color
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
+import android.media.AudioFormat
 import android.media.AudioManager
+import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -27,8 +29,12 @@ import android.os.PowerManager
 import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.telecom.TelecomManager
+import android.text.Editable
 import android.text.InputType
+import android.text.TextWatcher
 import android.view.View
+import java.io.FileOutputStream
+import java.io.RandomAccessFile
 import android.view.ViewGroup
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
@@ -162,6 +168,7 @@ class MainActivity : Activity() {
     private lateinit var infobipApiKeyField: EditText
     private lateinit var infobipKeyStatus: TextView
     private lateinit var infobipFromField: EditText
+    private lateinit var infobipFromWarningText: TextView
     private lateinit var infobipToField: EditText
     private lateinit var infobipLangSpinner: Spinner
     private lateinit var infobipAudioUrlField: EditText
@@ -187,6 +194,7 @@ class MainActivity : Activity() {
     private var infobipPreviewVoiceId: String? = null
     private var infobipTemplates: List<ScriptTemplate> = emptyList()
     private var syncingInfobipTpl = false
+    private val infobipPollToken = java.util.concurrent.atomic.AtomicLong(0L)
     @Volatile private var infobipPreviewPlaying = false
     @Volatile private var infobipBulkRunning = false
     @Volatile private var infobipBulkStopFlag = false
@@ -199,6 +207,11 @@ class MainActivity : Activity() {
     private var syncingGeminiVoiceSpinner = false
 
     private var recorder: MediaRecorder? = null
+    private var wavAudioRecord: AudioRecord? = null
+    private var wavRecordThread: Thread? = null
+    @Volatile private var wavRecordingRunning = false
+    @Volatile private var wavBytesWritten: Long = 0L
+    private var wavSampleRate: Int = 16_000
     private var recordingFile: File? = null
     private var recordingStartedAt = 0L
 
@@ -463,6 +476,7 @@ class MainActivity : Activity() {
                 refreshInfobipVoices()
                 refreshInfobipTemplateSpinner()
                 refreshInfobipQueueStatus()
+                restoreInfobipLastCallStatus(resumePoll = true)
                 if (::providerHub.isInitialized) providerHub.refresh()
             }
             else -> {}
@@ -1752,9 +1766,26 @@ class MainActivity : Activity() {
         }
         infobipFromField = field(
             infobipCard,
-            "From নম্বর (ঐচ্ছিক — ট্রায়ালে খালি রাখুন)",
+            "From নম্বর (ঐচ্ছিক — ট্রায়ালে খালি রাখাই নিরাপদ)",
             Prefs.getString(this, Prefs.INFOBIP_FROM, "")
         )
+        infobipFromWarningText = label(infobipCard, "", 11.5f, UiKit.TEXT_MUTED)
+        fun updateInfobipFromWarning() {
+            val fromVal = infobipFromField.text.toString().trim()
+            if (fromVal.isEmpty()) {
+                infobipFromWarningText.setTextColor(UiKit.PRIMARY_SOFT_TEXT)
+                infobipFromWarningText.text = "✅ ট্রায়ালে From খালি রাখাই নিরাপদ (Infobip ডিফল্ট কলার আইডি দেবে)।"
+            } else {
+                infobipFromWarningText.setTextColor(UiKit.WARN_TEXT)
+                infobipFromWarningText.text = "⚠️ সতর্কতা: নিজের কেনা/ভেরিফাই করা কলার নম্বর না হলে From দিলে কল প্রত্যাখ্যাত হতে পারে — নিশ্চিত না হলে খালি রাখুন।"
+            }
+        }
+        updateInfobipFromWarning()
+        infobipFromField.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) { updateInfobipFromWarning() }
+        })
         infobipToField = field(
             infobipCard,
             "To নম্বর (ভেরিফাই করা BD নম্বর, যেমন 017XXXXXXXX)",
@@ -1867,6 +1898,13 @@ class MainActivity : Activity() {
                 infobipKeyStatus.text = "✅ Infobip API key সেভ আছে (এনক্রিপ্টেড)$maskNote"
                 infobipKeyStatus.setTextColor(UiKit.PRIMARY_SOFT_TEXT)
             }
+            val prevCachedUrl = Prefs.getString(this, Prefs.INFOBIP_AUDIO_URL, "")
+            val prevCachedExp = Prefs.getLong(this, Prefs.INFOBIP_AUDIO_EXPIRES_AT_MS, 0L)
+            val prevCachedSig = Prefs.getString(this, Prefs.INFOBIP_AUDIO_SOURCE_SIG, "")
+            if (req.audioFileUrl != prevCachedUrl) {
+                Prefs.putLong(this, Prefs.INFOBIP_AUDIO_EXPIRES_AT_MS, 0L)
+                Prefs.putString(this, Prefs.INFOBIP_AUDIO_SOURCE_SIG, "")
+            }
             Prefs.putString(this, Prefs.INFOBIP_BASE_URL, req.baseUrl)
             Prefs.putString(this, Prefs.INFOBIP_FROM, req.from)
             Prefs.putString(this, Prefs.INFOBIP_TO, req.to)
@@ -1887,33 +1925,113 @@ class MainActivity : Activity() {
             val retryCfg = InfobipClient.CallRetryConfig(
                 retryEnabled = Prefs.getBool(this, Prefs.INFOBIP_RETRY_ENABLED, false)
             )
+            val matchingLocalFile = if (req.audioFileUrl.isNotEmpty() && req.audioFileUrl == prevCachedUrl && prevCachedSig.isNotBlank()) {
+                Recordings.list(this)
+                    .map { Recordings.file(this, it) }
+                    .firstOrNull { it.exists() && InfobipClient.fileSignature(it) == prevCachedSig }
+            } else null
+
             Thread {
                 try {
-                    val res = InfobipClient.sendVoiceCall(
-                        baseUrlRaw = req.baseUrl,
-                        apiKey = req.apiKey,
-                        fromRaw = req.from,
-                        toRaw = req.to,
-                        text = req.text,
-                        language = req.language,
-                        audioFileUrl = req.audioFileUrl,
-                        retryConfig = retryCfg
+                    val expForUrl = if (req.audioFileUrl.isNotEmpty() && req.audioFileUrl == prevCachedUrl) prevCachedExp else 0L
+                    var refreshedUrl = ""
+                    var refreshedExp = 0L
+                    val res = if (
+                        req.audioFileUrl.isNotEmpty() &&
+                        expForUrl > 0L &&
+                        InfobipClient.isAudioUrlExpiredOrExpiring(expForUrl, retryCfg) &&
+                        matchingLocalFile != null
+                    ) {
+                        InfobipClient.validateAudioFile(matchingLocalFile)
+                        InfobipClient.uploadAndSendAudioCall(
+                            baseUrlRaw = req.baseUrl,
+                            apiKey = req.apiKey,
+                            fromRaw = req.from,
+                            toRaw = req.to,
+                            audioFile = matchingLocalFile,
+                            retryConfig = retryCfg,
+                            audioProber = InfobipClient.defaultRemoteAudioProber,
+                            onProgress = { msg ->
+                                handler.post {
+                                    infobipResultText.setTextColor(UiKit.TEXT_SECONDARY)
+                                    infobipResultText.text = "⏳ পুরোনো URL মেয়াদোত্তীর্ণ — $msg"
+                                }
+                            }
+                        ).also {
+                            refreshedUrl = it.audioFileUrl
+                            refreshedExp = it.audioExpiresAtMs
+                        }
+                    } else {
+                        if (req.audioFileUrl.isNotEmpty()) {
+                            handler.post {
+                                infobipResultText.setTextColor(UiKit.TEXT_SECONDARY)
+                                infobipResultText.text = "⏳ Audio URL (HEAD, ধরন ও <৪MB) ও মেয়াদ যাচাই হচ্ছে…"
+                            }
+                        }
+                        InfobipClient.sendVoiceCall(
+                            baseUrlRaw = req.baseUrl,
+                            apiKey = req.apiKey,
+                            fromRaw = req.from,
+                            toRaw = req.to,
+                            text = req.text,
+                            language = req.language,
+                            audioFileUrl = req.audioFileUrl,
+                            retryConfig = retryCfg,
+                            audioProber = if (req.audioFileUrl.isNotEmpty()) InfobipClient.defaultRemoteAudioProber else null,
+                            audioExpiresAtMs = expForUrl
+                        )
+                    }
+                    val activeAudioUrl = res.audioFileUrl.ifBlank { req.audioFileUrl }
+                    val displayText = if (res.isDelivered) {
+                        "✅ কল DELIVERED হয়েছে (${res.statusName}): ${res.description}" +
+                            if (res.messageId.isNotBlank()) "\nID: ${res.messageId}" else ""
+                    } else {
+                        InfobipClient.formatSingleCallPendingBn(res.statusName, res.messageId, res.description)
+                    }
+                    persistInfobipSingleCallState(
+                        messageId = res.messageId,
+                        to = req.to,
+                        groupName = res.groupName.ifBlank { "PENDING" },
+                        terminal = res.isTerminal,
+                        statusText = displayText
                     )
-                    val summary = "✅ কল পাঠানো হয়েছে (${res.statusName}): ${res.description}" +
-                        if (res.messageId.isNotBlank()) "\nID: ${res.messageId}" else ""
-                    AppLog.add(this, "Infobip টেস্ট কল সফল: ${res.statusName}")
+                    AppLog.add(this, "Infobip কল আপলোড/কিউ: ${res.statusName} (${res.messageId})")
                     handler.post {
+                        if (refreshedUrl.isNotBlank() && refreshedExp > 0L) {
+                            infobipAudioUrlField.setText(refreshedUrl)
+                            Prefs.putString(this, Prefs.INFOBIP_AUDIO_URL, refreshedUrl)
+                            Prefs.putLong(this, Prefs.INFOBIP_AUDIO_EXPIRES_AT_MS, refreshedExp)
+                            matchingLocalFile?.let {
+                                Prefs.putString(this, Prefs.INFOBIP_AUDIO_SOURCE_SIG, InfobipClient.fileSignature(it))
+                            }
+                        }
                         infobipTestBtn.isEnabled = true
                         infobipUploadSendBtn.isEnabled = true
                         infobipTestBtn.text = "📞 Infobip ডিজিটাল টেস্ট কল পাঠান"
-                        infobipResultText.setTextColor(UiKit.PRIMARY_SOFT_TEXT)
-                        infobipResultText.text = summary
-                        toast("Infobip টেস্ট কল পাঠানো হয়েছে")
+                        infobipResultText.setTextColor(
+                            if (res.isDelivered) UiKit.PRIMARY_SOFT_TEXT else UiKit.TEXT_SECONDARY
+                        )
+                        infobipResultText.text = displayText
+                        toast(
+                            if (res.isDelivered) "Infobip কল DELIVERED হয়েছে"
+                            else "Queue-তে আছে — final status চেক হচ্ছে…"
+                        )
+                        if (!res.isTerminal && res.messageId.isNotBlank()) {
+                            pollSingleInfobipCallStatus(req.baseUrl, req.apiKey, res.messageId, activeAudioUrl, immediate = false)
+                        }
                     }
                 } catch (e: Exception) {
                     val safeErr = InfobipClient.sanitizeErrorDetail(
                         e.message ?: "কল পাঠানো যায়নি",
                         req.apiKey
+                    )
+                    val errDisplay = "❌ $safeErr"
+                    persistInfobipSingleCallState(
+                        messageId = "",
+                        to = req.to,
+                        groupName = "REJECTED",
+                        terminal = true,
+                        statusText = errDisplay
                     )
                     AppLog.add(this, "Infobip কল ব্যর্থ: $safeErr")
                     handler.post {
@@ -1921,7 +2039,7 @@ class MainActivity : Activity() {
                         infobipUploadSendBtn.isEnabled = true
                         infobipTestBtn.text = "📞 Infobip ডিজিটাল টেস্ট কল পাঠান"
                         infobipResultText.setTextColor(UiKit.WARN_TEXT)
-                        infobipResultText.text = "❌ $safeErr"
+                        infobipResultText.text = errDisplay
                         toast(safeErr)
                     }
                 }
@@ -2032,6 +2150,12 @@ class MainActivity : Activity() {
             infobipResultText.setTextColor(UiKit.TEXT_SECONDARY)
             infobipResultText.text = "১/৩ অডিও ফাইল আপলোড শুরু হচ্ছে (${selectedRec.name})…"
 
+            val cachedUpload = InfobipClient.AudioUploadState(
+                url = Prefs.getString(this, Prefs.INFOBIP_AUDIO_URL, ""),
+                expiresAtMs = Prefs.getLong(this, Prefs.INFOBIP_AUDIO_EXPIRES_AT_MS, 0L),
+                sourceSig = Prefs.getString(this, Prefs.INFOBIP_AUDIO_SOURCE_SIG, "")
+            )
+            val audioSig = InfobipClient.fileSignature(audioFile)
             Thread {
                 try {
                     val res = InfobipClient.uploadAndSendAudioCall(
@@ -2041,6 +2165,8 @@ class MainActivity : Activity() {
                         toRaw = req.to,
                         audioFile = audioFile,
                         retryConfig = retryCfg,
+                        existingUpload = cachedUpload,
+                        audioProber = InfobipClient.defaultRemoteAudioProber,
                         onProgress = { msg ->
                             handler.post {
                                 infobipResultText.setTextColor(UiKit.TEXT_SECONDARY)
@@ -2048,27 +2174,58 @@ class MainActivity : Activity() {
                             }
                         }
                     )
-                    val summary = "✅ ভয়েস কল পাঠানো হয়েছে (${res.statusName}): ${res.description}" +
-                        "\nভয়েস: ${selectedRec.name}" +
-                        (if (res.messageId.isNotBlank()) "\nID: ${res.messageId}" else "") +
-                        (if (res.audioFileUrl.isNotBlank()) "\nAudio URL (১ ঘণ্টা): ${res.audioFileUrl}" else "")
-                    AppLog.add(this, "Infobip audioFileUrl কল সফল: ${res.statusName}")
+                    val displayText = if (res.isDelivered) {
+                        "✅ ভয়েস কল DELIVERED হয়েছে (${res.statusName}): ${res.description}\nভয়েস: ${selectedRec.name}" +
+                            (if (res.messageId.isNotBlank()) "\nID: ${res.messageId}" else "")
+                    } else {
+                        InfobipClient.formatSingleCallPendingBn(res.statusName, res.messageId, res.description) +
+                            "\nভয়েস: ${selectedRec.name}" +
+                            (if (res.audioFileUrl.isNotBlank()) "\nAudio URL (১ ঘণ্টা): ${res.audioFileUrl}" else "")
+                    }
+                    persistInfobipSingleCallState(
+                        messageId = res.messageId,
+                        to = req.to,
+                        groupName = res.groupName.ifBlank { "PENDING" },
+                        terminal = res.isTerminal,
+                        statusText = displayText
+                    )
+                    AppLog.add(this, "Infobip audioFileUrl কিউ: ${res.statusName} (${res.messageId})")
                     handler.post {
                         if (res.audioFileUrl.isNotBlank()) {
                             infobipAudioUrlField.setText(res.audioFileUrl)
                             Prefs.putString(this, Prefs.INFOBIP_AUDIO_URL, res.audioFileUrl)
+                            if (res.audioExpiresAtMs > 0L) {
+                                Prefs.putLong(this, Prefs.INFOBIP_AUDIO_EXPIRES_AT_MS, res.audioExpiresAtMs)
+                                Prefs.putString(this, Prefs.INFOBIP_AUDIO_SOURCE_SIG, audioSig)
+                            }
                         }
                         infobipTestBtn.isEnabled = true
                         infobipUploadSendBtn.isEnabled = true
                         infobipUploadSendBtn.text = "📤 বাছাই করা ভয়েস আপলোড ও Infobip কল পাঠান"
-                        infobipResultText.setTextColor(UiKit.PRIMARY_SOFT_TEXT)
-                        infobipResultText.text = summary
-                        toast("আপনার তৈরি ভয়েস Infobip-এ পাঠানো হয়েছে")
+                        infobipResultText.setTextColor(
+                            if (res.isDelivered) UiKit.PRIMARY_SOFT_TEXT else UiKit.TEXT_SECONDARY
+                        )
+                        infobipResultText.text = displayText
+                        toast(
+                            if (res.isDelivered) "ভয়েস কল DELIVERED হয়েছে"
+                            else "Queue-তে আছে — final status চেক হচ্ছে…"
+                        )
+                        if (!res.isTerminal && res.messageId.isNotBlank()) {
+                            pollSingleInfobipCallStatus(req.baseUrl, req.apiKey, res.messageId, res.audioFileUrl, immediate = false)
+                        }
                     }
                 } catch (e: Exception) {
                     val safeErr = InfobipClient.sanitizeErrorDetail(
                         e.message ?: "ভয়েস ফাইল পাঠানো যায়নি",
                         req.apiKey
+                    )
+                    val errDisplay = "❌ $safeErr"
+                    persistInfobipSingleCallState(
+                        messageId = "",
+                        to = req.to,
+                        groupName = "REJECTED",
+                        terminal = true,
+                        statusText = errDisplay
                     )
                     AppLog.add(this, "Infobip audioFileUrl কল ব্যর্থ: $safeErr")
                     handler.post {
@@ -2076,7 +2233,7 @@ class MainActivity : Activity() {
                         infobipUploadSendBtn.isEnabled = true
                         infobipUploadSendBtn.text = "📤 বাছাই করা ভয়েস আপলোড ও Infobip কল পাঠান"
                         infobipResultText.setTextColor(UiKit.WARN_TEXT)
-                        infobipResultText.text = "❌ $safeErr"
+                        infobipResultText.text = errDisplay
                         toast(safeErr)
                     }
                 }
@@ -2161,6 +2318,7 @@ class MainActivity : Activity() {
             UiKit.TEXT_MUTED
         )
         refreshInfobipQueueStatus()
+        restoreInfobipLastCallStatus(resumePoll = true)
         providerHub.attachAltProviderCard(infobipCard)
 
         val geminiCard = cardVecIcon(
@@ -2883,6 +3041,11 @@ class MainActivity : Activity() {
         Prefs.putString(this, Prefs.TEMPLATE, templateField.text.toString())
     }
 
+    override fun onDestroy() {
+        infobipPollToken.incrementAndGet()
+        super.onDestroy()
+    }
+
     private fun refreshLoopbackHardwareUi() {
         if (!::loopbackHwPill.isInitialized) return
         val hw = AudioRouter.inspectHardware(this)
@@ -3518,7 +3681,7 @@ class MainActivity : Activity() {
     // ------------------------------------------------ রেকর্ডিং
 
     private fun toggleRecording() {
-        if (recorder != null) { stopRecording(); return }
+        if (recorder != null || wavRecordingRunning) { stopRecording(); return }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) !=
             PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_RECORD_AUDIO)
@@ -3530,14 +3693,107 @@ class MainActivity : Activity() {
     private fun startRecording() {
         LoopbackMicTester.stop()
         val id = "rec_${System.currentTimeMillis()}"
+        // Infobip-এর জন্য সবচেয়ে ভালো mono 16kHz/8kHz PCM WAV চেষ্টা করি; না হলে M4A fallback
+        val wavFile = File(Recordings.dir(this), "$id.wav")
+        val rates = intArrayOf(16_000, 8_000)
+        var pickedRate = 16_000
+        var audioRec: AudioRecord? = null
+        var minBuf = 3200
+        for (sr in rates) {
+            try {
+                val buf = AudioRecord.getMinBufferSize(
+                    sr, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
+                ).coerceAtLeast(sr / 5)
+                val ar = AudioRecord(
+                    MediaRecorder.AudioSource.MIC,
+                    sr,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    buf
+                )
+                if (ar.state == AudioRecord.STATE_INITIALIZED) {
+                    audioRec = ar
+                    pickedRate = sr
+                    minBuf = buf
+                    break
+                } else {
+                    try { ar.release() } catch (_: Exception) {}
+                }
+            } catch (_: Exception) {}
+        }
+
+        if (audioRec != null) {
+            try {
+                val fos = FileOutputStream(wavFile)
+                fos.write(ByteArray(44)) // placeholder WAV header
+                audioRec.startRecording()
+                wavAudioRecord = audioRec
+                wavSampleRate = pickedRate
+                wavBytesWritten = 0L
+                wavRecordingRunning = true
+                recordingFile = wavFile
+                recordingStartedAt = System.currentTimeMillis()
+                recordBtn.text = "⏹ রেকর্ড বন্ধ করুন (${pickedRate / 1000}kHz WAV)"
+                AppLog.add(this, "রেকর্ডিং শুরু (mono ${pickedRate / 1000}kHz WAV)")
+
+                val thread = Thread {
+                    val buf = ShortArray((minBuf / 2).coerceAtLeast(512))
+                    val byteBuf = ByteArray(buf.size * 2)
+                    val maxDurationMs = 60_000L
+                    val maxPcmBytes = InfobipClient.MAX_AUDIO_BYTES - 256L * 1024L
+                    try {
+                        while (wavRecordingRunning &&
+                            (System.currentTimeMillis() - recordingStartedAt) < maxDurationMs &&
+                            wavBytesWritten < maxPcmBytes
+                        ) {
+                            val read = audioRec.read(buf, 0, buf.size)
+                            if (read > 0) {
+                                var bi = 0
+                                for (i in 0 until read) {
+                                    val s = buf[i].toInt()
+                                    byteBuf[bi++] = (s and 0xFF).toByte()
+                                    byteBuf[bi++] = ((s shr 8) and 0xFF).toByte()
+                                }
+                                fos.write(byteBuf, 0, bi)
+                                wavBytesWritten += bi
+                            }
+                        }
+                        val hitLimit = wavRecordingRunning && (
+                            (System.currentTimeMillis() - recordingStartedAt) >= maxDurationMs ||
+                                wavBytesWritten >= maxPcmBytes
+                            )
+                        try { fos.flush() } catch (_: Exception) {}
+                        try { fos.close() } catch (_: Exception) {}
+                        if (hitLimit) {
+                            handler.post {
+                                toast("রেকর্ডিং সীমায় পৌঁছেছে, সেভ হচ্ছে…")
+                                stopRecording()
+                            }
+                        }
+                    } catch (_: Exception) {
+                        try { fos.close() } catch (_: Exception) {}
+                    }
+                }
+                wavRecordThread = thread
+                thread.start()
+                return
+            } catch (_: Exception) {
+                wavRecordingRunning = false
+                try { audioRec.release() } catch (_: Exception) {}
+                try { wavFile.delete() } catch (_: Exception) {}
+                wavAudioRecord = null
+            }
+        }
+
+        // Fallback: M4A (AAC)
         val file = File(Recordings.dir(this), "$id.m4a")
         try {
             val mr = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(this) else MediaRecorder()
             mr.setAudioSource(MediaRecorder.AudioSource.MIC)
             mr.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
             mr.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-            mr.setAudioEncodingBitRate(96_000)
-            mr.setAudioSamplingRate(44_100)
+            mr.setAudioEncodingBitRate(64_000)
+            mr.setAudioSamplingRate(16_000)
             mr.setOutputFile(file.absolutePath)
             mr.setMaxDuration(60_000)
             mr.setOnInfoListener { _, what, _ ->
@@ -3554,30 +3810,94 @@ class MainActivity : Activity() {
             recordingFile = file
             recordingStartedAt = System.currentTimeMillis()
             recordBtn.text = "⏹ রেকর্ড বন্ধ করুন"
-            AppLog.add(this, "রেকর্ডিং শুরু")
+            AppLog.add(this, "রেকর্ডিং শুরু (M4A fallback)")
         } catch (e: Exception) {
             toast("রেকর্ড শুরু করা যায়নি: ${e.message}")
             recorder = null
         }
     }
 
-    private fun stopRecording() {
-        val mr = recorder ?: return
-        recorder = null
-        recordBtn.text = "🎙 রেকর্ড শুরু"
-        val file = recordingFile
-        try {
-            mr.stop()
-        } catch (e: Exception) {
-            toast("রেকর্ডিং খুব ছোট ছিল, সেভ হয়নি")
-            file?.delete()
-            try { mr.release() } catch (e2: Exception) {}
-            return
+    private fun patchMono16WavHeader(file: File, sampleRate: Int, pcmBytes: Long) {
+        val totalDataLen = (pcmBytes + 36L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        val dataSize = pcmBytes.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        val byteRate = sampleRate * 2
+        val header = ByteArray(44)
+        header[0] = 'R'.code.toByte(); header[1] = 'I'.code.toByte()
+        header[2] = 'F'.code.toByte(); header[3] = 'F'.code.toByte()
+        header[4] = (totalDataLen and 0xFF).toByte()
+        header[5] = ((totalDataLen shr 8) and 0xFF).toByte()
+        header[6] = ((totalDataLen shr 16) and 0xFF).toByte()
+        header[7] = ((totalDataLen shr 24) and 0xFF).toByte()
+        header[8] = 'W'.code.toByte(); header[9] = 'A'.code.toByte()
+        header[10] = 'V'.code.toByte(); header[11] = 'E'.code.toByte()
+        header[12] = 'f'.code.toByte(); header[13] = 'm'.code.toByte()
+        header[14] = 't'.code.toByte(); header[15] = ' '.code.toByte()
+        header[16] = 16
+        header[20] = 1 // PCM
+        header[22] = 1 // Mono
+        header[24] = (sampleRate and 0xFF).toByte()
+        header[25] = ((sampleRate shr 8) and 0xFF).toByte()
+        header[26] = ((sampleRate shr 16) and 0xFF).toByte()
+        header[27] = ((sampleRate shr 24) and 0xFF).toByte()
+        header[28] = (byteRate and 0xFF).toByte()
+        header[29] = ((byteRate shr 8) and 0xFF).toByte()
+        header[30] = ((byteRate shr 16) and 0xFF).toByte()
+        header[31] = ((byteRate shr 24) and 0xFF).toByte()
+        header[32] = 2 // block align
+        header[34] = 16 // bits per sample
+        header[36] = 'd'.code.toByte(); header[37] = 'a'.code.toByte()
+        header[38] = 't'.code.toByte(); header[39] = 'a'.code.toByte()
+        header[40] = (dataSize and 0xFF).toByte()
+        header[41] = ((dataSize shr 8) and 0xFF).toByte()
+        header[42] = ((dataSize shr 16) and 0xFF).toByte()
+        header[43] = ((dataSize shr 24) and 0xFF).toByte()
+        RandomAccessFile(file, "rw").use { raf ->
+            raf.seek(0L)
+            raf.write(header)
         }
-        try { mr.release() } catch (e: Exception) {}
-        if (file == null || !file.exists() || file.length() == 0L) {
-            toast("রেকর্ডিং সেভ হয়নি")
-            return
+    }
+
+    private fun stopRecording() {
+        val wasWav = wavRecordingRunning || wavAudioRecord != null
+        val file = recordingFile
+        recordBtn.text = "🎙 রেকর্ড শুরু"
+        if (wasWav) {
+            wavRecordingRunning = false
+            val ar = wavAudioRecord
+            wavAudioRecord = null
+            try { ar?.stop() } catch (_: Exception) {}
+            try { wavRecordThread?.join(1_500) } catch (_: Exception) {}
+            wavRecordThread = null
+            try { ar?.release() } catch (_: Exception) {}
+            val pcmLen = ((file?.length() ?: 0L) - 44L).coerceAtLeast(wavBytesWritten).coerceAtLeast(0L)
+            if (file == null || !file.exists() || pcmLen < 3200L) {
+                toast("রেকর্ডিং খুব ছোট ছিল, সেভ হয়নি")
+                try { file?.delete() } catch (_: Exception) {}
+                return
+            }
+            try {
+                patchMono16WavHeader(file, wavSampleRate, pcmLen)
+            } catch (e: Exception) {
+                toast("WAV ফাইল সেভ করা যায়নি: ${e.message}")
+                try { file.delete() } catch (_: Exception) {}
+                return
+            }
+        } else {
+            val mr = recorder ?: return
+            recorder = null
+            try {
+                mr.stop()
+            } catch (e: Exception) {
+                toast("রেকর্ডিং খুব ছোট ছিল, সেভ হয়নি")
+                file?.delete()
+                try { mr.release() } catch (_: Exception) {}
+                return
+            }
+            try { mr.release() } catch (_: Exception) {}
+            if (file == null || !file.exists() || file.length() == 0L) {
+                toast("রেকর্ডিং সেভ হয়নি")
+                return
+            }
         }
         val secs = (System.currentTimeMillis() - recordingStartedAt) / 1000
         val name = recordNameField.text.toString().trim()
@@ -3589,7 +3909,7 @@ class MainActivity : Activity() {
         Recordings.add(this, rec)
         Prefs.putString(this, Prefs.RECORDING_ID, rec.id)
         AppLog.add(this, "রেকর্ডিং সেভ: $name (${secs} সেকেন্ড)")
-        toast("রেকর্ডিং সেভ হয়েছে")
+        toast("রেকর্ডিং সেভ হয়েছে (${file.extension.uppercase()})")
         refreshRecordings()
     }
 
@@ -3978,6 +4298,130 @@ class MainActivity : Activity() {
         } else ""
         infobipQueueStatusText.text =
             "মোট কিউ: ${entries.size}টি · অপেক্ষমাণ: ${pending.size}টি · Infobip-এর জন্য বৈধ (DNC বাদ): ${eligible}টি · ব্যর্থ: ${rejected}টি$fuPart"
+    }
+
+    private fun persistInfobipSingleCallState(
+        messageId: String,
+        to: String,
+        groupName: String,
+        terminal: Boolean,
+        statusText: String
+    ) {
+        Prefs.putString(this, Prefs.INFOBIP_LAST_MSG_ID, messageId)
+        Prefs.putString(this, Prefs.INFOBIP_LAST_TO, to)
+        Prefs.putString(this, Prefs.INFOBIP_LAST_GROUP, groupName.uppercase())
+        Prefs.putBool(this, Prefs.INFOBIP_LAST_TERMINAL, terminal)
+        Prefs.putString(this, Prefs.INFOBIP_LAST_STATUS, statusText)
+        Prefs.putLong(this, Prefs.INFOBIP_LAST_AT_MS, System.currentTimeMillis())
+    }
+
+    private fun restoreInfobipLastCallStatus(resumePoll: Boolean) {
+        if (!::infobipResultText.isInitialized) return
+        val statusText = Prefs.getString(this, Prefs.INFOBIP_LAST_STATUS, "")
+        val msgId = Prefs.getString(this, Prefs.INFOBIP_LAST_MSG_ID, "")
+        val group = Prefs.getString(this, Prefs.INFOBIP_LAST_GROUP, "").uppercase()
+        val terminal = Prefs.getBool(this, Prefs.INFOBIP_LAST_TERMINAL, true)
+        val atMs = Prefs.getLong(this, Prefs.INFOBIP_LAST_AT_MS, 0L)
+        if (statusText.isNotBlank()) {
+            infobipResultText.visibility = View.VISIBLE
+            infobipResultText.setTextColor(
+                when {
+                    group == "DELIVERED" -> UiKit.PRIMARY_SOFT_TEXT
+                    group in setOf("REJECTED", "EXPIRED", "UNDELIVERABLE") || statusText.startsWith("❌") -> UiKit.WARN_TEXT
+                    else -> UiKit.TEXT_SECONDARY
+                }
+            )
+            infobipResultText.text = statusText
+        }
+        val within48h = atMs == 0L || (System.currentTimeMillis() - atMs) < 48L * 3_600_000L
+        if (resumePoll && !terminal && msgId.isNotBlank() && within48h) {
+            val base = InfobipClient.normalizeBaseUrl(Prefs.getString(this, Prefs.INFOBIP_BASE_URL, "")) ?: return
+            val key = SecureStore.infobipKey(this)
+            if (key.isEmpty()) return
+            val audioUrl = Prefs.getString(this, Prefs.INFOBIP_AUDIO_URL, "")
+            pollSingleInfobipCallStatus(base, key, msgId, audioUrl, immediate = true)
+        }
+    }
+
+    private fun pollSingleInfobipCallStatus(
+        baseUrl: String,
+        apiKey: String,
+        messageId: String,
+        audioUrl: String,
+        immediate: Boolean
+    ) {
+        if (messageId.isBlank()) return
+        val token = infobipPollToken.incrementAndGet()
+        Thread {
+            val delaysMs = if (immediate) {
+                longArrayOf(0L, 3_000L, 4_000L, 5_000L, 6_000L, 8_000L, 10_000L, 10_000L, 12_000L, 12_000L)
+            } else {
+                longArrayOf(2_500L, 3_500L, 4_500L, 6_000L, 8_000L, 10_000L, 10_000L, 12_000L, 15_000L, 15_000L)
+            }
+            for (waitMs in delaysMs) {
+                if (infobipPollToken.get() != token) return@Thread
+                if (waitMs > 0L) {
+                    try { Thread.sleep(waitMs) } catch (_: InterruptedException) { return@Thread }
+                }
+                if (infobipPollToken.get() != token) return@Thread
+                val log = try {
+                    val logs = InfobipClient.fetchVoiceLogs(
+                        baseUrlRaw = baseUrl,
+                        apiKey = apiKey,
+                        messageIds = listOf(messageId),
+                        limit = 10
+                    )
+                    logs.firstOrNull { it.messageId == messageId } ?: logs.firstOrNull()
+                } catch (_: Exception) {
+                    null
+                } ?: continue
+
+                if (infobipPollToken.get() != token) return@Thread
+                if (log.isTerminal) {
+                    val finalText = InfobipClient.formatSingleCallTerminalStatusBn(log, audioUrl)
+                    persistInfobipSingleCallState(
+                        messageId = messageId,
+                        to = log.to,
+                        groupName = log.groupName.ifBlank { if (log.isDelivered) "DELIVERED" else "REJECTED" },
+                        terminal = true,
+                        statusText = finalText
+                    )
+                    AppLog.add(this, "Infobip চূড়ান্ত স্ট্যাটাস ($messageId): ${log.summaryBn}")
+                    handler.post {
+                        if (::infobipResultText.isInitialized) {
+                            infobipResultText.visibility = View.VISIBLE
+                            infobipResultText.setTextColor(
+                                if (log.isDelivered) UiKit.PRIMARY_SOFT_TEXT else UiKit.WARN_TEXT
+                            )
+                            infobipResultText.text = finalText
+                        }
+                        if (log.isDelivered) toast("✅ কল DELIVERED হয়েছে")
+                        else toast(log.summaryBn)
+                    }
+                    return@Thread
+                } else {
+                    val pendingText = InfobipClient.formatSingleCallPendingBn(
+                        log.statusName.ifBlank { log.groupName },
+                        messageId,
+                        log.description
+                    )
+                    persistInfobipSingleCallState(
+                        messageId = messageId,
+                        to = log.to,
+                        groupName = log.groupName.ifBlank { "PENDING" },
+                        terminal = false,
+                        statusText = pendingText
+                    )
+                    handler.post {
+                        if (::infobipResultText.isInitialized && infobipPollToken.get() == token) {
+                            infobipResultText.visibility = View.VISIBLE
+                            infobipResultText.setTextColor(UiKit.TEXT_SECONDARY)
+                            infobipResultText.text = pendingText
+                        }
+                    }
+                }
+            }
+        }.start()
     }
 
     private fun refreshInfobipTemplateSpinner() {
@@ -4389,6 +4833,7 @@ class MainActivity : Activity() {
                         dncNumbers = dncSet,
                         retryConfig = retryCfg,
                         shouldStop = { infobipBulkStopFlag },
+                        audioProber = InfobipClient.defaultRemoteAudioProber,
                         onProgress = { msg ->
                             handler.post {
                                 infobipResultText.setTextColor(UiKit.TEXT_SECONDARY)
@@ -4410,35 +4855,60 @@ class MainActivity : Activity() {
                         if (item.ok) {
                             entry.status = EntryStatus.UNKNOWN
                             val idPart = if (item.messageId.isNotBlank()) " · ID: ${item.messageId}" else ""
-                            entry.note = "Infobip গ্রহণ: ${item.statusName}$idPart"
+                            entry.note = "Infobip Queue-তে: ${item.statusName}$idPart"
                         } else {
-                            entry.status = EntryStatus.FAILED
-                            entry.note = "Infobip প্রত্যাখ্যান: ${item.statusName} (${item.description.take(120)})"
+                            entry.status = if (item.groupName == "REJECTED") EntryStatus.REJECTED else EntryStatus.FAILED
+                            entry.note = item.description.take(160)
                         }
                         updated++
                     }
                     if (updated > 0) QueueStore.save(this)
-                    val statusHead = if (campaign.cancelled) "⏹ বাল্ক থামানো হয়েছে" else "✅ বাল্ক সম্পন্ন"
+                    val allRejected = campaign.sentCount == 0 && campaign.rejectedCount > 0
+                    val statusHead = when {
+                        campaign.cancelled -> "⏹ বাল্ক থামানো হয়েছে"
+                        allRejected -> "❌ সবগুলো কল প্রত্যাখ্যাত হয়েছে"
+                        else -> "⏳ বাল্ক Queue-তে পাঠানো হয়েছে (final status-এর জন্য রিপোর্ট সিঙ্ক করুন)"
+                    }
+                    val firstRejReason = campaign.results.firstOrNull { !it.ok }?.description.orEmpty()
+                    val rejNote = if (firstRejReason.isNotBlank()) "\n• প্রত্যাখ্যানের কারণ: $firstRejReason" else ""
                     val urlsNote = when {
                         campaign.audioFileUrls.size > 1 -> "\n• ব্যবহৃত ভয়েস: ${campaign.audioFileUrls.size}টি (পালাক্রমে A/B, ১ ঘণ্টা পর অটো-ডিলিট)"
                         campaign.audioFileUrl.isNotBlank() -> "\n• Audio URL (১ ঘণ্টা): ${campaign.audioFileUrl}"
                         else -> ""
                     }
-                    val summary = "$statusHead\n• পাঠানো হয়েছে: ${campaign.sentCount}টি\n• প্রত্যাখ্যাত: ${campaign.rejectedCount}টি" +
-                        "\n• বাদ (DNC): ${campaign.skippedDnc}টি · ভুল: ${campaign.skippedInvalid}টি$urlsNote"
-                    AppLog.add(this, "Infobip বাল্ক: সফল ${campaign.sentCount}, ব্যর্থ ${campaign.rejectedCount}, DNC ${campaign.skippedDnc}")
+                    val summary = "$statusHead\n• Queue-তে গেছে: ${campaign.sentCount}টি\n• তাৎক্ষণিক প্রত্যাখ্যাত: ${campaign.rejectedCount}টি" +
+                        "\n• বাদ (DNC): ${campaign.skippedDnc}টি · ভুল: ${campaign.skippedInvalid}টি$rejNote$urlsNote"
+                    AppLog.add(this, "Infobip বাল্ক: Queue ${campaign.sentCount}, প্রত্যাখ্যাত ${campaign.rejectedCount}, DNC ${campaign.skippedDnc}")
                     handler.post {
                         if (campaign.audioFileUrl.isNotBlank()) {
                             infobipAudioUrlField.setText(campaign.audioFileUrl)
                             Prefs.putString(this, Prefs.INFOBIP_AUDIO_URL, campaign.audioFileUrl)
+                            if (campaign.audioExpiresAtMs > 0L) {
+                                Prefs.putLong(this, Prefs.INFOBIP_AUDIO_EXPIRES_AT_MS, campaign.audioExpiresAtMs)
+                                if (selectedRecs.size == 1) {
+                                    Prefs.putString(
+                                        this,
+                                        Prefs.INFOBIP_AUDIO_SOURCE_SIG,
+                                        InfobipClient.fileSignature(Recordings.file(this, selectedRecs.first()))
+                                    )
+                                }
+                            }
                         }
                         infobipBulkRunning = false
                         setInfobipControlsEnabled(enabled = true, bulkActive = false)
-                        infobipResultText.setTextColor(UiKit.PRIMARY_SOFT_TEXT)
+                        infobipResultText.setTextColor(
+                            when {
+                                allRejected || campaign.rejectedCount > campaign.sentCount -> UiKit.WARN_TEXT
+                                else -> UiKit.TEXT_SECONDARY
+                            }
+                        )
                         infobipResultText.text = summary
                         refreshProgress()
                         refreshInfobipQueueStatus()
-                        toast("Infobip বাল্ক সম্পন্ন: ${campaign.sentCount}টি পাঠানো হয়েছে")
+                        toast(
+                            if (allRejected) firstRejReason.ifBlank { "Infobip সব কল প্রত্যাখ্যান করেছে" }
+                            else "Queue-তে ${campaign.sentCount}টি গেছে · প্রত্যাখ্যাত ${campaign.rejectedCount}টি"
+                        )
                     }
                 } catch (e: Exception) {
                     val safeErr = InfobipClient.sanitizeErrorDetail(

@@ -26,6 +26,8 @@ object Prefs {
     fun putBool(ctx: Context, k: String, v: Boolean) { p(ctx).edit().putBoolean(k, v).apply() }
     fun getInt(ctx: Context, k: String, def: Int): Int = p(ctx).getInt(k, def)
     fun putInt(ctx: Context, k: String, v: Int) { p(ctx).edit().putInt(k, v).apply() }
+    fun getLong(ctx: Context, k: String, def: Long): Long = p(ctx).getLong(k, def)
+    fun putLong(ctx: Context, k: String, v: Long) { p(ctx).edit().putLong(k, v).apply() }
 
     const val TEMPLATE = "template"
     const val VOICE_SOURCE = "voiceSource"       // TTS / REC
@@ -102,11 +104,19 @@ object Prefs {
     const val INFOBIP_TO = "infobipTo"
     const val INFOBIP_LANG = "infobipLang"
     const val INFOBIP_AUDIO_URL = "infobipAudioUrl"
+    const val INFOBIP_AUDIO_EXPIRES_AT_MS = "infobipAudioExpiresAtMs"
+    const val INFOBIP_AUDIO_SOURCE_SIG = "infobipAudioSourceSig"
     const val INFOBIP_MESSAGE = "infobipMessage"
     const val INFOBIP_RETRY_ENABLED = "infobipRetryEnabled"
     const val INFOBIP_VIP_BYPASS = "infobipVipBypass"
     const val INFOBIP_AUTO_FOLLOWUP = "infobipAutoFollowup"
     const val INFOBIP_SELECTED_VOICE_IDS = "infobipSelectedVoiceIds"
+    const val INFOBIP_LAST_MSG_ID = "infobipLastMsgId"
+    const val INFOBIP_LAST_TO = "infobipLastTo"
+    const val INFOBIP_LAST_STATUS = "infobipLastStatus"
+    const val INFOBIP_LAST_GROUP = "infobipLastGroup"
+    const val INFOBIP_LAST_TERMINAL = "infobipLastTerminal"
+    const val INFOBIP_LAST_AT_MS = "infobipLastAtMs"
     const val CLOUD_PROVIDER = "cloudProvider"
     const val CUSTOM_AUTH_TYPE = "customProviderAuthType"
     const val CUSTOM_HEADER_NAME = "customProviderHeaderName"

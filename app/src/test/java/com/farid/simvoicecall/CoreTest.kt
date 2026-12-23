@@ -1455,4 +1455,216 @@ class CoreTest {
         assertEquals("shop_user_1", parsedBd["userName"])
         assertEquals("bd-panel-key-77", parsedBd["apiKey"])
     }
+
+    @Test
+    fun infobipStatusAuditFixesAndExpiry() {
+        // 1. PENDING_ACCEPTED must NEVER be marked delivered or show ✅
+        val pendingRes = InfobipClient.parseResponse(
+            200,
+            """{"messages":[{"to":"8801712345678","messageId":"mid-p1","status":{"groupId":1,"groupName":"PENDING","id":26,"name":"PENDING_ACCEPTED","description":"Message accepted"}}]}"""
+        )
+        assertTrue(pendingRes.ok)
+        assertTrue(!pendingRes.isDelivered)
+        assertTrue(!pendingRes.isTerminal)
+        assertEquals("PENDING", pendingRes.groupName)
+        val pendingUi = InfobipClient.formatSingleCallPendingBn(pendingRes.statusName, pendingRes.messageId, pendingRes.description)
+        assertTrue(pendingUi.contains("Queue-তে আছে"))
+        assertTrue(!pendingUi.contains("✅"))
+
+        // 2. REJECTED_NOT_ENOUGH_CREDITS (#10200) shows clear Bengali credit error
+        var creditMsg200 = ""
+        try {
+            InfobipClient.parseResponse(
+                200,
+                """{"messages":[{"to":"8801712345678","messageId":"mid-cred","status":{"groupId":5,"groupName":"REJECTED","id":10200,"name":"REJECTED_NOT_ENOUGH_CREDITS","description":"Not enough credits"}}]}"""
+            )
+        } catch (e: InfobipClient.InfobipError) {
+            creditMsg200 = e.message.orEmpty()
+        }
+        assertTrue(creditMsg200.contains("Balance/credit নেই, তাই Infobip কল পাঠায়নি"))
+        assertTrue(creditMsg200.contains("#10200"))
+
+        var creditMsgLog = ""
+        val credLogs = InfobipClient.parseVoiceLogs(
+            200,
+            """{"results":[{"messageId":"mid-cred-log","to":"8801712345678","status":{"groupName":"REJECTED","id":5,"name":"REJECTED_NOT_ENOUGH_CREDITS"},"error":{"id":10200,"name":"EC_NOT_ENOUGH_CREDITS","description":"Not enough credits"}}]}"""
+        )
+        assertEquals(1, credLogs.size)
+        assertTrue(credLogs[0].isTerminal)
+        assertTrue(!credLogs[0].isDelivered)
+        assertEquals(10200, credLogs[0].errorId)
+        assertEquals(EntryStatus.REJECTED, credLogs[0].mappedStatus)
+        creditMsgLog = credLogs[0].summaryBn
+        assertTrue(creditMsgLog.contains("Balance/credit নেই, তাই Infobip কল পাঠায়নি"))
+        assertTrue(creditMsgLog.contains("#10200"))
+        assertTrue(!InfobipClient.formatSingleCallTerminalStatusBn(credLogs[0]).contains("✅"))
+
+        // 3. Numeric error IDs 10400, 10401 + validationErrors preserved in non-2xx /tts/3/logs
+        var logErr10400 = ""
+        try {
+            InfobipClient.parseVoiceLogs(
+                400,
+                """{"requestError":{"serviceException":{"messageId":"BAD_REQUEST","id":10400,"text":"Invalid query parameters","validationErrors":{"messageId":"invalid uuid","limit":"must be <= 1000"}}}}"""
+            )
+        } catch (e: InfobipClient.InfobipError) {
+            logErr10400 = e.message.orEmpty()
+        }
+        assertTrue(logErr10400.contains("HTTP 400"))
+        assertTrue(logErr10400.contains("#10400"))
+        assertTrue(logErr10400.contains("messageId: invalid uuid"))
+        assertTrue(logErr10400.contains("limit: must be <= 1000"))
+
+        var err10401 = ""
+        try {
+            InfobipClient.parseResponse(
+                400,
+                """{"requestError":{"serviceException":{"messageId":"REQUEST_ERROR","errorCode":10401,"text":"Malformed payload"}}}"""
+            )
+        } catch (e: InfobipClient.InfobipError) {
+            err10401 = e.message.orEmpty()
+        }
+        assertTrue(err10401.contains("#10401"))
+
+        // 4. DELIVERED with NO_ERROR must mark isDelivered=true and answered (not broken by "NO_ERROR".contains("ERROR"))
+        val deliveredLogs = InfobipClient.parseVoiceLogs(
+            200,
+            """{"results":[{"messageId":"mid-deliv","to":"8801712345678","voiceCall":{"duration":0},"status":{"groupName":"DELIVERED","name":"DELIVERED_TO_HANDSET"},"error":{"id":0,"name":"NO_ERROR","description":"No error"}}]}"""
+        )
+        assertEquals(EntryStatus.ANSWERED, deliveredLogs[0].mappedStatus)
+        assertTrue(deliveredLogs[0].isDelivered)
+        assertTrue(deliveredLogs[0].isTerminal)
+        assertTrue(InfobipClient.formatSingleCallTerminalStatusBn(deliveredLogs[0]).startsWith("✅"))
+
+        // 5. Audio URL expiry blocks stale direct URL & triggers fresh re-upload when < 5 min left
+        val tmpDir = java.io.File.createTempFile("ibaudit", "dir").apply { delete(); mkdirs() }
+        try {
+            val wavFile = java.io.File(tmpDir, "voice_mono.wav").apply { writeBytes(ByteArray(2048) { 5 }) }
+            val sig = InfobipClient.fileSignature(wavFile)
+            val now = 1_700_000_000_000L
+            var apiHits = 0
+            val okTransport = InfobipClient.HttpTransport { _, _, body ->
+                apiHits++
+                val msg = ((MiniJson.parse(body) as Map<*, *>)["messages"] as List<*>)[0] as Map<*, *>
+                InfobipClient.HttpResp(
+                    200,
+                    """{"messages":[{"to":"8801712345678","messageId":"mid-$apiHits","status":{"groupName":"PENDING","name":"PENDING_ACCEPTED","description":"ok"}}]}"""
+                )
+            }
+
+            // 5a. Direct expired URL (< 5 min left) blocked BEFORE HTTP call
+            var expiredBlocked = false
+            try {
+                InfobipClient.sendVoiceCall(
+                    baseUrlRaw = "https://4kp1l8.api.infobip.com",
+                    apiKey = "dummy-key-audit",
+                    fromRaw = "",
+                    toRaw = "01712345678",
+                    text = "",
+                    audioFileUrl = "https://litterbox.catbox.moe/old.wav",
+                    audioExpiresAtMs = now + 4 * 60_000L, // only 4m left (< 5m buffer)
+                    nowMs = now,
+                    transport = okTransport
+                )
+            } catch (e: InfobipClient.InfobipError) {
+                expiredBlocked = e.message.orEmpty().contains("মেয়াদ")
+            }
+            assertTrue(expiredBlocked)
+            assertEquals(0, apiHits)
+
+            // 5b. Remote probe rejects text/html Content-Type and >=4MB Content-Length before call
+            var htmlBlocked = false
+            try {
+                InfobipClient.sendVoiceCall(
+                    baseUrlRaw = "https://4kp1l8.api.infobip.com",
+                    apiKey = "dummy-key-audit",
+                    fromRaw = "",
+                    toRaw = "01712345678",
+                    text = "",
+                    audioFileUrl = "https://litterbox.catbox.moe/not_audio.wav",
+                    audioProber = InfobipClient.RemoteAudioProber {
+                        InfobipClient.RemoteAudioProbe(ok = true, httpCode = 200, contentType = "text/html; charset=utf-8", contentLength = 1024)
+                    },
+                    transport = okTransport
+                )
+            } catch (e: InfobipClient.InfobipError) {
+                htmlBlocked = e.message.orEmpty().contains("Content-Type")
+            }
+            assertTrue(htmlBlocked)
+            assertEquals(0, apiHits)
+
+            var remote4MbBlocked = false
+            try {
+                InfobipClient.sendVoiceCall(
+                    baseUrlRaw = "https://4kp1l8.api.infobip.com",
+                    apiKey = "dummy-key-audit",
+                    fromRaw = "",
+                    toRaw = "01712345678",
+                    text = "",
+                    audioFileUrl = "https://litterbox.catbox.moe/huge.wav",
+                    audioProber = InfobipClient.RemoteAudioProber {
+                        InfobipClient.RemoteAudioProbe(ok = true, httpCode = 200, contentType = "audio/wav", contentLength = 4L * 1024L * 1024L)
+                    },
+                    transport = okTransport
+                )
+            } catch (e: InfobipClient.InfobipError) {
+                remote4MbBlocked = e.message.orEmpty().contains("৪ MB")
+            }
+            assertTrue(remote4MbBlocked)
+            assertEquals(0, apiHits)
+
+            // 5c. uploadAndSendAudioCall reuses valid cached URL (>5m + retryWindow), then re-uploads when <5m left
+            var uploadCount = 0
+            val uploader = object : InfobipClient.TempAudioUploader {
+                override fun uploadAndGetPublicUrl(file: java.io.File, unguessableName: String, mimeType: String): String {
+                    uploadCount++
+                    return "https://litterbox.catbox.moe/fresh_$uploadCount.wav"
+                }
+                override fun verifyHeadOk(publicUrl: String) = true
+            }
+            val goodProber = InfobipClient.RemoteAudioProber {
+                InfobipClient.RemoteAudioProbe(ok = true, httpCode = 200, contentType = "audio/wav", contentLength = 2048)
+            }
+            val reused = InfobipClient.uploadAndSendAudioCall(
+                baseUrlRaw = "https://4kp1l8.api.infobip.com",
+                apiKey = "dummy-key-audit",
+                fromRaw = "",
+                toRaw = "01712345678",
+                audioFile = wavFile,
+                existingUpload = InfobipClient.AudioUploadState("https://litterbox.catbox.moe/cached.wav", now + 40 * 60_000L, sig),
+                audioProber = goodProber,
+                uploader = uploader,
+                transport = okTransport,
+                nowMs = now
+            )
+            assertEquals(0, uploadCount)
+            assertEquals("https://litterbox.catbox.moe/cached.wav", reused.audioFileUrl)
+
+            val refreshed = InfobipClient.uploadAndSendAudioCall(
+                baseUrlRaw = "https://4kp1l8.api.infobip.com",
+                apiKey = "dummy-key-audit",
+                fromRaw = "",
+                toRaw = "01712345678",
+                audioFile = wavFile,
+                existingUpload = InfobipClient.AudioUploadState("https://litterbox.catbox.moe/cached.wav", now + 3 * 60_000L, sig),
+                audioProber = goodProber,
+                uploader = uploader,
+                transport = okTransport,
+                nowMs = now
+            )
+            assertEquals(1, uploadCount)
+            assertEquals("https://litterbox.catbox.moe/fresh_1.wav", refreshed.audioFileUrl)
+            assertEquals(now + InfobipClient.TEMP_UPLOAD_TTL_MS, refreshed.audioExpiresAtMs)
+
+            // 6. Retry window clamping keeps validity & retry within audio URL expiry
+            val clamped = InfobipClient.clampRetryConfigForExpiry(
+                InfobipClient.CallRetryConfig(validityPeriodMin = 30, retryEnabled = true, retryMinPeriodMin = 2, retryMaxPeriodMin = 2, retryMaxCount = 4),
+                expiresAtMs = now + 7 * 60_000L,
+                nowMs = now
+            )
+            assertEquals(6, clamped.validityPeriodMin)
+            assertEquals(2, clamped.retryMaxCount)
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
 }

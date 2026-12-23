@@ -24,7 +24,12 @@ object InfobipClient {
         val messageId: String,
         val statusName: String,
         val description: String,
-        val audioFileUrl: String = ""
+        val audioFileUrl: String = "",
+        val groupName: String = "",
+        val errorId: Int? = null,
+        val isTerminal: Boolean = false,
+        val isDelivered: Boolean = false,
+        val audioExpiresAtMs: Long = 0L
     )
 
     data class BulkRecipient(
@@ -39,7 +44,9 @@ object InfobipClient {
         val ok: Boolean,
         val messageId: String,
         val statusName: String,
-        val description: String
+        val description: String,
+        val groupName: String = "",
+        val errorId: Int? = null
     )
 
     data class BulkCampaignResult(
@@ -51,7 +58,8 @@ object InfobipClient {
         val skippedDnc: Int,
         val cancelled: Boolean,
         val results: List<BulkItemResult>,
-        val audioFileUrls: List<String> = emptyList()
+        val audioFileUrls: List<String> = emptyList(),
+        val audioExpiresAtMs: Long = 0L
     )
 
     data class HttpResp(val code: Int, val body: String)
@@ -64,17 +72,38 @@ object InfobipClient {
         fun get(url: String, authHeader: String): HttpResp
     }
 
+    data class AudioUploadState(
+        val url: String,
+        val expiresAtMs: Long,
+        val sourceSig: String = ""
+    )
+
+    data class RemoteAudioProbe(
+        val ok: Boolean,
+        val httpCode: Int = 0,
+        val contentType: String = "",
+        val contentLength: Long = -1L,
+        val errorBn: String = ""
+    )
+
+    fun interface RemoteAudioProber {
+        fun probe(url: String): RemoteAudioProbe
+    }
+
     data class VoiceLogEntry(
         val messageId: String,
         val to: String,
         val groupName: String,
         val statusName: String,
         val errorName: String,
+        val errorId: Int? = null,
         val description: String,
         val durationSec: Long,
         val answerTime: String,
         val mappedStatus: EntryStatus,
-        val summaryBn: String
+        val summaryBn: String,
+        val isTerminal: Boolean = false,
+        val isDelivered: Boolean = false
     )
 
     /** ফ্রি, কার্ড-ফ্রি টেম্পোরারি অডিও আপলোড (Infobip API key কখনো এই হোস্টে যায় না)। */
@@ -107,10 +136,13 @@ object InfobipClient {
     private val AUTH_HEADER_REGEX = Regex("(?i)(App|Bearer)\\s+[A-Za-z0-9._-]+")
     private val HEX_TOKEN_REGEX = Regex("\\b[0-9a-fA-F]{24,}(-[0-9a-fA-F]{4,}){0,4}\\b")
     private val REJECTED_GROUPS = setOf("REJECTED", "UNDELIVERABLE", "EXPIRED")
+    private val TERMINAL_GROUPS = setOf("DELIVERED", "REJECTED", "UNDELIVERABLE", "EXPIRED")
 
     const val LEGACY_CALLS_CONFIG_PREF_KEY = "infobipCallsConfigId"
     const val TEMP_UPLOAD_ENDPOINT = "https://litterbox.catbox.moe/resources/internals/api.php"
     const val TEMP_UPLOAD_EXPIRE = "1h"
+    const val TEMP_UPLOAD_TTL_MS = 60L * 60L * 1000L
+    const val AUDIO_URL_REFRESH_BUFFER_MS = 5L * 60L * 1000L
     const val MAX_AUDIO_BYTES = 4 * 1024 * 1024L
     const val DEFAULT_RING_TIMEOUT_SEC = 45
     const val DEFAULT_VALIDITY_PERIOD_MIN = 30
@@ -253,6 +285,96 @@ object InfobipClient {
         return "$rand.$safeExt"
     }
 
+    fun fileSignature(file: File): String =
+        "${file.name}:${file.length()}:${file.lastModified()}"
+
+    fun retryWindowMs(retryConfig: CallRetryConfig): Long {
+        if (!retryConfig.retryEnabled) return 0L
+        val count = retryConfig.retryMaxCount.coerceIn(1, 4).toLong()
+        val period = retryConfig.retryMaxPeriodMin.coerceAtLeast(1).toLong()
+        return count * period * 60_000L
+    }
+
+    /** অডিও URL মেয়াদোত্তীর্ণ, ৫ মিনিটের কম বাকি, অথবা রিট্রাই উইন্ডোর চেয়ে কম বাকি কিনা যাচাই করে। */
+    fun isAudioUrlExpiredOrExpiring(
+        expiresAtMs: Long,
+        retryConfig: CallRetryConfig = CallRetryConfig(),
+        nowMs: Long = System.currentTimeMillis()
+    ): Boolean {
+        if (expiresAtMs <= 0L) return false
+        val remainingMs = expiresAtMs - nowMs
+        val minRequiredMs = AUDIO_URL_REFRESH_BUFFER_MS + retryWindowMs(retryConfig)
+        return remainingMs < minRequiredMs
+    }
+
+    /** অডিও URL-এর মেয়াদ অনুযায়ী `validityPeriod` ও `retry` সীমাবদ্ধ করে যাতে মেয়াদ শেষের পর রিট্রাই না যায়। */
+    fun clampRetryConfigForExpiry(
+        retryConfig: CallRetryConfig,
+        expiresAtMs: Long,
+        nowMs: Long = System.currentTimeMillis()
+    ): CallRetryConfig {
+        if (expiresAtMs <= 0L) return retryConfig
+        val remainingMs = expiresAtMs - nowMs
+        if (remainingMs < AUDIO_URL_REFRESH_BUFFER_MS) {
+            throw InfobipError(
+                400,
+                "Audio URL-এর মেয়াদ শেষ বা ৫ মিনিটের কম বাকি — অনুগ্রহ করে নতুন করে আপলোড করুন।"
+            )
+        }
+        val remainingMin = (remainingMs / 60_000L).toInt()
+        val safeValidity = minOf(
+            retryConfig.validityPeriodMin.coerceIn(1, 2880),
+            (remainingMin - 1).coerceAtLeast(1)
+        )
+        if (!retryConfig.retryEnabled) {
+            return retryConfig.copy(validityPeriodMin = safeValidity)
+        }
+        val period = retryConfig.retryMaxPeriodMin.coerceAtLeast(1)
+        val retryBudgetMin = minOf(safeValidity, (remainingMin - 2).coerceAtLeast(0))
+        val possibleCount = (retryBudgetMin / period).coerceIn(0, retryConfig.retryMaxCount.coerceIn(1, 4))
+        return if (possibleCount <= 0) {
+            throw InfobipError(
+                400,
+                "Audio URL-এর বাকি মেয়াদে রিট্রাই সম্পন্ন হবে না — নতুন করে আপলোড করে রিট্রাই পাঠান।"
+            )
+        } else {
+            retryConfig.copy(validityPeriodMin = safeValidity, retryMaxCount = possibleCount)
+        }
+    }
+
+    fun validateRemoteAudioProbe(probe: RemoteAudioProbe, url: String) {
+        if (!isValidPublicAudioUrl(url)) {
+            throw InfobipError(400, "Audio URL অবশ্যই বৈধ পাবলিক https:// লিংক হতে হবে")
+        }
+        if (!probe.ok) {
+            val detail = probe.errorBn.ifBlank {
+                if (probe.httpCode > 0) "HTTP ${probe.httpCode}" else "লিংক খোলা যায়নি"
+            }
+            throw InfobipError(502, "Audio URL লাইভ নয় বা খোলা যায়নি ($detail)")
+        }
+        val ct = probe.contentType.substringBefore(';').trim().lowercase()
+        if (ct.isNotEmpty()) {
+            val allowed = ct.startsWith("audio/") ||
+                ct == "application/ogg" ||
+                ct == "video/mp4" ||
+                ct == "application/octet-stream"
+            if (!allowed) {
+                throw InfobipError(
+                    400,
+                    "Audio URL-টি বৈধ অডিও ফাইল নয় (Content-Type: $ct) — ডিরেক্ট WAV/MP3/M4A লিংক দিন"
+                )
+            }
+        }
+        val len = probe.contentLength
+        if (len == 0L) {
+            throw InfobipError(400, "রিমোট অডিও ফাইলটি খালি (0 byte)")
+        }
+        if (len >= MAX_AUDIO_BYTES) {
+            val mb = String.format(java.util.Locale.US, "%.2f", len / (1024.0 * 1024.0))
+            throw InfobipError(400, "রিমোট অডিও ফাইলটি $mb MB — Infobip-এ ৪ MB-এর বেশি ফাইল পাঠানো যাবে না")
+        }
+    }
+
     /** audioFileUrl আপলোডের আগে অডিও ফাইল (অস্তিত্ব, এক্সটেনশন, ৪ MB-এর নিচে) যাচাই করে। */
     fun validateAudioFile(file: File) {
         if (!file.exists() || !file.isFile) {
@@ -264,11 +386,11 @@ object InfobipClient {
         }
         if (len >= MAX_AUDIO_BYTES) {
             val mb = String.format(java.util.Locale.US, "%.2f", len / (1024.0 * 1024.0))
-            throw InfobipError(400, "অডিও ফাইলটি $mb MB — Infobip-এ ৪ MB-এর কম হতে হবে")
+            throw InfobipError(400, "অডিও ফাইলটি $mb MB — Infobip-এ ৪ MB-এর বেশি হতে হবে না (কম্প্রেস করুন বা ছোট ক্লিপ দিন)")
         }
         val ext = file.name.substringAfterLast('.', "").lowercase()
         if (ext !in SUPPORTED_AUDIO_EXTS) {
-            throw InfobipError(400, "অসমর্থিত ফরম্যাট (.$ext) — WAV/MP3/M4A/AAC/OGG/AIFF/WMA দিন")
+            throw InfobipError(400, "অসমর্থিত ফরম্যাট (.$ext) — mono 8/16kHz WAV অথবা MP3/M4A দিন")
         }
     }
 
@@ -377,11 +499,112 @@ object InfobipClient {
         )
     }
 
+    private fun parseIntOrNull(v: Any?): Int? = when (v) {
+        is Number -> v.toInt()
+        is String -> v.trim().toIntOrNull()
+        else -> null
+    }
+
+    private fun pickNumericErrorId(vararg containers: Map<*, *>?): Int? {
+        var zeroFallback: Int? = null
+        for (c in containers) {
+            if (c == null) continue
+            for (k in listOf("id", "errorId", "errorCode")) {
+                val n = parseIntOrNull(c[k]) ?: continue
+                if (n != 0) return n
+                if (zeroFallback == null) zeroFallback = n
+            }
+        }
+        return zeroFallback
+    }
+
+    fun isNotEnoughCreditsError(
+        errorId: Int?,
+        errorName: String,
+        statusName: String,
+        description: String
+    ): Boolean {
+        val n = errorName.uppercase()
+        val s = statusName.uppercase()
+        val d = description.lowercase()
+        return errorId == 10200 ||
+            n.contains("NOT_ENOUGH_CREDIT") ||
+            n.contains("INSUFFICIENT_CREDIT") ||
+            s.contains("NOT_ENOUGH_CREDIT") ||
+            s.contains("INSUFFICIENT_CREDIT") ||
+            d.contains("not enough credit") ||
+            d.contains("insufficient credit") ||
+            d.contains("insufficient balance") ||
+            d.contains("not enough balance")
+    }
+
+    fun formatRejectionReasonBn(
+        errorId: Int?,
+        errorName: String,
+        statusName: String,
+        description: String
+    ): String {
+        val codeLabel = errorName.ifBlank { statusName }.ifBlank { "REJECTED" }
+        val idSuffix = if (errorId != null && errorId != 0) " #$errorId" else ""
+        val descPart = if (description.isNotBlank()) " — $description" else ""
+        return if (isNotEnoughCreditsError(errorId, errorName, statusName, description)) {
+            "Balance/credit নেই, তাই Infobip কল পাঠায়নি ($codeLabel$idSuffix$descPart)"
+        } else {
+            "Infobip কল প্রত্যাখ্যান করেছে ($codeLabel$idSuffix): ${description.ifBlank { "ব্যর্থ" }}"
+        }
+    }
+
+    fun formatSingleCallPendingBn(statusName: String, messageId: String, description: String = ""): String =
+        buildString {
+            append("⏳ Queue-তে আছে, final status-এর অপেক্ষা… (${statusName.ifBlank { "PENDING_ACCEPTED" }})")
+            if (description.isNotBlank() && description != "কল গ্রহণ করা হয়েছে") {
+                append("\nবিস্তারিত: $description")
+            }
+            if (messageId.isNotBlank()) append("\nID: $messageId")
+        }
+
+    fun formatSingleCallTerminalStatusBn(log: VoiceLogEntry, audioUrl: String = ""): String =
+        buildString {
+            if (log.isDelivered) {
+                append("✅ কল DELIVERED হয়েছে (${log.summaryBn})")
+                if (audioUrl.isNotBlank()) append("\nAudio URL: $audioUrl")
+            } else {
+                append("❌ ${log.summaryBn}")
+            }
+            if (log.messageId.isNotBlank()) append("\nID: ${log.messageId}")
+        }
+
+    fun extractServiceExceptionDetail(
+        root: Map<*, *>?,
+        fallbackBody: String,
+        secretToRedact: String = ""
+    ): String {
+        val reqErr = root?.get("requestError") as? Map<*, *>
+        val svcEx = reqErr?.get("serviceException") as? Map<*, *>
+        val msgCode = svcEx?.get("messageId")?.toString().orEmpty().trim()
+        val numId = pickNumericErrorId(svcEx, reqErr, root)
+        val baseText = svcEx?.get("text")?.toString().orEmpty().trim()
+        val valErrors = svcEx?.get("validationErrors") as? Map<*, *>
+        val valSummary = valErrors?.entries?.joinToString("; ") { (k, v) ->
+            val vText = (v as? List<*>)?.joinToString(", ") ?: v?.toString().orEmpty()
+            "$k: $vText"
+        }.orEmpty()
+        val head = listOfNotNull(
+            if (msgCode.isNotBlank() && numId != null && numId != 0) "$msgCode #$numId"
+            else msgCode.ifBlank { if (numId != null && numId != 0) "#$numId" else null },
+            baseText.ifBlank { null }
+        ).joinToString(": ")
+        val combined = listOf(head, valSummary).filter { it.isNotBlank() }.joinToString(" — ")
+        val raw = if (combined.isNotBlank()) combined else fallbackBody.take(600)
+        return sanitizeErrorDetail(raw, secretToRedact)
+    }
+
     fun parseResponse(
         code: Int,
         body: String,
         secretToRedact: String = "",
-        usedAudioUrl: String = ""
+        usedAudioUrl: String = "",
+        audioExpiresAtMs: Long = 0L
     ): CallResultInfo {
         val root = try { MiniJson.parse(body) as? Map<*, *> } catch (_: Exception) { null }
         if (code in 200..299) {
@@ -389,40 +612,45 @@ object InfobipClient {
             val first = messages?.firstOrNull() as? Map<*, *>
                 ?: throw InfobipError(code, "HTTP $code: Infobip থেকে কোনো message status পাওয়া যায়নি")
             val status = first["status"] as? Map<*, *>
+            val errObj = first["error"] as? Map<*, *>
             val msgId = first["messageId"]?.toString().orEmpty()
             val groupName = status?.get("groupName")?.toString().orEmpty().uppercase()
-            val statusName = status?.get("name")?.toString().orEmpty().ifBlank { "ACCEPTED" }
-            val descRaw = status?.get("description")?.toString().orEmpty()
-            val desc = sanitizeErrorDetail(descRaw, secretToRedact).ifBlank { "কল গ্রহণ করা হয়েছে" }
+            val statusName = status?.get("name")?.toString().orEmpty().ifBlank { "PENDING_ACCEPTED" }
+            val errorName = errObj?.get("name")?.toString().orEmpty()
+            val numericId = pickNumericErrorId(errObj, status)
+            val descRaw = errObj?.get("description")?.toString().orEmpty()
+                .ifBlank { status?.get("description")?.toString().orEmpty() }
+            val desc = sanitizeErrorDetail(descRaw, secretToRedact).ifBlank { "Queue-তে গ্রহণ করা হয়েছে" }
             val upperName = statusName.uppercase()
             val isRejected = groupName in REJECTED_GROUPS ||
                 upperName.startsWith("REJECTED") ||
                 upperName.startsWith("UNDELIVERABLE") ||
                 upperName.startsWith("EXPIRED")
             if (isRejected) {
-                throw InfobipError(code, "HTTP $code: Infobip কল প্রত্যাখ্যান করেছে ($statusName): $desc")
+                val reason = formatRejectionReasonBn(numericId, errorName, statusName, desc)
+                throw InfobipError(code, "HTTP $code: $reason")
             }
+            val isDelivered = groupName == "DELIVERED"
+            val isTerminal = groupName in TERMINAL_GROUPS
             return CallResultInfo(
                 ok = true,
                 messageId = msgId,
                 statusName = statusName,
                 description = desc,
-                audioFileUrl = usedAudioUrl
+                audioFileUrl = usedAudioUrl,
+                groupName = groupName,
+                errorId = numericId,
+                isTerminal = isTerminal,
+                isDelivered = isDelivered,
+                audioExpiresAtMs = audioExpiresAtMs
             )
         }
-        val reqErr = root?.get("requestError") as? Map<*, *>
-        val svcEx = reqErr?.get("serviceException") as? Map<*, *>
-        val baseText = svcEx?.get("text")?.toString().orEmpty()
-        val valErrors = svcEx?.get("validationErrors") as? Map<*, *>
-        val valSummary = valErrors?.entries?.joinToString("; ") { (k, v) ->
-            val vText = (v as? List<*>)?.joinToString(", ") ?: v?.toString().orEmpty()
-            "$k: $vText"
-        }.orEmpty()
-        val combined = listOf(baseText, valSummary).filter { it.isNotBlank() }.joinToString(" — ")
-        val detail = sanitizeErrorDetail(
-            if (combined.isNotBlank()) combined else body.take(600),
-            secretToRedact
-        )
+        val detail = extractServiceExceptionDetail(root, body, secretToRedact)
+        val rootSvc = (root?.get("requestError") as? Map<*, *>)?.get("serviceException") as? Map<*, *>
+        val errCode = pickNumericErrorId(rootSvc, root)
+        if (isNotEnoughCreditsError(errCode, rootSvc?.get("messageId")?.toString().orEmpty(), "", detail)) {
+            throw InfobipError(code, "HTTP $code: Balance/credit নেই, তাই Infobip কল পাঠায়নি — $detail")
+        }
         throw InfobipError(code, friendlyError(code, detail))
     }
 
@@ -517,23 +745,57 @@ object InfobipClient {
             }
         }
 
-        override fun verifyHeadOk(publicUrl: String): Boolean {
-            if (!isValidPublicAudioUrl(publicUrl)) return false
+        override fun verifyHeadOk(publicUrl: String): Boolean =
+            defaultRemoteAudioProber.probe(publicUrl).ok
+    }
+
+    val defaultRemoteAudioProber = RemoteAudioProber { publicUrl ->
+        if (!isValidPublicAudioUrl(publicUrl)) {
+            return@RemoteAudioProber RemoteAudioProbe(ok = false, errorBn = "বৈধ https:// লিংক নয়")
+        }
+        fun runProbe(method: String): RemoteAudioProbe {
             val conn = (URL(publicUrl).openConnection() as HttpURLConnection).apply {
-                requestMethod = "HEAD"
+                requestMethod = method
                 connectTimeout = 15_000
                 readTimeout = 15_000
                 instanceFollowRedirects = true
                 setRequestProperty("User-Agent", "SimVoiceCall/1.0")
+                if (method == "GET") setRequestProperty("Range", "bytes=0-0")
             }
             return try {
-                conn.responseCode in 200..299
-            } catch (_: Exception) {
-                false
+                val code = conn.responseCode
+                val ct = conn.contentType.orEmpty()
+                val contentRange = conn.getHeaderField("Content-Range").orEmpty()
+                val rangeTotal = contentRange.substringAfter('/', "").trim().toLongOrNull() ?: -1L
+                val len = if (rangeTotal >= 0L) rangeTotal else conn.contentLengthLong
+                RemoteAudioProbe(
+                    ok = code in 200..299,
+                    httpCode = code,
+                    contentType = ct,
+                    contentLength = len,
+                    errorBn = if (code in 200..299) "" else "HTTP $code"
+                )
+            } catch (e: Exception) {
+                RemoteAudioProbe(ok = false, errorBn = sanitizeErrorDetail(e.message ?: "নেটওয়ার্ক ত্রুটি"))
             } finally {
                 conn.disconnect()
             }
         }
+        val head = runProbe("HEAD")
+        if (head.httpCode == 405 || head.httpCode == 501) runProbe("GET") else head
+    }
+
+    /** রিমোট অডিও URL লাইভ আছে কি না (HEAD), অডিও Content-Type ও <4MB সাইজ যাচাই করে। */
+    fun verifyRemoteAudioUrl(
+        publicUrl: String,
+        prober: RemoteAudioProber = defaultRemoteAudioProber
+    ): RemoteAudioProbe {
+        if (!isValidPublicAudioUrl(publicUrl)) {
+            throw InfobipError(400, "Audio URL অবশ্যই বৈধ পাবলিক https:// লিংক হতে হবে")
+        }
+        val probe = prober.probe(publicUrl)
+        validateRemoteAudioProbe(probe, publicUrl)
+        return probe
     }
 
     /** Infobip Advanced Voice API (`POST /tts/3/advanced`) দিয়ে TTS বা audioFileUrl কল পাঠায়। */
@@ -546,7 +808,10 @@ object InfobipClient {
         language: String = "bn",
         audioFileUrl: String = "",
         retryConfig: CallRetryConfig = CallRetryConfig(),
-        transport: HttpTransport = defaultTransport
+        transport: HttpTransport = defaultTransport,
+        audioProber: RemoteAudioProber? = null,
+        audioExpiresAtMs: Long = 0L,
+        nowMs: Long = System.currentTimeMillis()
     ): CallResultInfo {
         val req = validateRequest(
             baseUrlRaw = baseUrlRaw,
@@ -557,26 +822,41 @@ object InfobipClient {
             languageRaw = language,
             audioFileUrlRaw = audioFileUrl
         )
+        var effectiveRetry = retryConfig
+        if (req.audioFileUrl.isNotEmpty()) {
+            if (audioExpiresAtMs > 0L) {
+                if (isAudioUrlExpiredOrExpiring(audioExpiresAtMs, retryConfig, nowMs)) {
+                    throw InfobipError(
+                        400,
+                        "Audio URL-এর মেয়াদ শেষ বা ৫ মিনিট/রিট্রাই উইন্ডোর কম বাকি — নতুন করে আপলোড করুন।"
+                    )
+                }
+                effectiveRetry = clampRetryConfigForExpiry(retryConfig, audioExpiresAtMs, nowMs)
+            }
+            if (audioProber != null) {
+                verifyRemoteAudioUrl(req.audioFileUrl, audioProber)
+            }
+        }
         val payload = buildVoicePayload(
             from = req.from,
             to = req.to,
             text = req.text,
             language = req.language,
             audioFileUrl = req.audioFileUrl,
-            retryConfig = retryConfig
+            retryConfig = effectiveRetry
         )
         val resp = transport.postJson(
             url = "${req.baseUrl}/tts/3/advanced",
             authHeader = "App ${req.apiKey}",
             body = payload
         )
-        return parseResponse(resp.code, resp.body, req.apiKey, req.audioFileUrl)
+        return parseResponse(resp.code, resp.body, req.apiKey, req.audioFileUrl, audioExpiresAtMs)
     }
 
     /**
      * অ্যাপের সেভ করা রেকর্ডিং ফ্রি টেম্পোরারি হোস্টে (১ ঘণ্টা পর অটো-ডিলিট) এলোমেলো নামে আপলোড করে,
-     * HEAD চেক করে, তারপর প্রমাণিত `POST /tts/3/advanced` + `audioFileUrl` দিয়ে কল পাঠায়।
-     * কোনো Calls Configuration বা webhook লাগে না; Infobip API key আপলোড হোস্টে যায় না।
+     * ক্যাশ করা URL মেয়াদোত্তীর্ণ বা ৫ মিনিটের কম বাকি (বা রিট্রাই উইন্ডোর কম) হলে নিজেই নতুন করে আপলোড করে,
+     * HEAD/Content-Type/Size (<4MB) চেক করে প্রমাণিত `POST /tts/3/advanced` + `audioFileUrl` দিয়ে কল পাঠায়।
      */
     fun uploadAndSendAudioCall(
         baseUrlRaw: String,
@@ -587,7 +867,10 @@ object InfobipClient {
         retryConfig: CallRetryConfig = CallRetryConfig(),
         uploader: TempAudioUploader = defaultTempAudioUploader,
         transport: HttpTransport = defaultTransport,
-        onProgress: (String) -> Unit = {}
+        onProgress: (String) -> Unit = {},
+        existingUpload: AudioUploadState? = null,
+        audioProber: RemoteAudioProber? = null,
+        nowMs: Long = System.currentTimeMillis()
     ): CallResultInfo {
         val req = validateRequest(
             baseUrlRaw = baseUrlRaw,
@@ -600,30 +883,49 @@ object InfobipClient {
         )
         validateAudioFile(audioFile)
 
-        val unguessableName = generateUnguessableFileName(audioFile.name)
-        val mime = audioMimeType(audioFile.name)
-        onProgress("১/৩ অডিও ফাইল আপলোড হচ্ছে (১ ঘণ্টা পর অটো-ডিলিট)…")
-        val uploadedUrl = try {
-            uploader.uploadAndGetPublicUrl(audioFile, unguessableName, mime).trim()
-        } catch (e: InfobipError) {
-            throw e
-        } catch (e: Exception) {
-            val safe = sanitizeErrorDetail(e.message ?: "নেটওয়ার্ক সমস্যা", req.apiKey)
-            throw InfobipError(502, "অডিও আপলোড ব্যর্থ: $safe")
-        }
-        if (!isValidPublicAudioUrl(uploadedUrl)) {
-            val safe = sanitizeErrorDetail(uploadedUrl.take(200), req.apiKey)
-            throw InfobipError(502, "আপলোড হোস্ট থেকে বৈধ পাবলিক https:// লিংক পাওয়া যায়নি ($safe)")
+        val sig = fileSignature(audioFile)
+        val canReuseCached = existingUpload != null &&
+            existingUpload.sourceSig == sig &&
+            isValidPublicAudioUrl(existingUpload.url) &&
+            !isAudioUrlExpiredOrExpiring(existingUpload.expiresAtMs, retryConfig, nowMs)
+
+        val activeUrl: String
+        val activeExpiresAtMs: Long
+        if (canReuseCached && existingUpload != null) {
+            onProgress("১/৩ আগের ভ্যালিড অডিও লিংক পাওয়া গেছে…")
+            activeUrl = existingUpload.url.trim()
+            activeExpiresAtMs = existingUpload.expiresAtMs
+        } else {
+            val unguessableName = generateUnguessableFileName(audioFile.name)
+            val mime = audioMimeType(audioFile.name)
+            onProgress("১/৩ অডিও ফাইল আপলোড হচ্ছে (১ ঘণ্টা পর অটো-ডিলিট)…")
+            val uploadedUrl = try {
+                uploader.uploadAndGetPublicUrl(audioFile, unguessableName, mime).trim()
+            } catch (e: InfobipError) {
+                throw e
+            } catch (e: Exception) {
+                val safe = sanitizeErrorDetail(e.message ?: "নেটওয়ার্ক সমস্যা", req.apiKey)
+                throw InfobipError(502, "অডিও আপলোড ব্যর্থ: $safe")
+            }
+            if (!isValidPublicAudioUrl(uploadedUrl)) {
+                val safe = sanitizeErrorDetail(uploadedUrl.take(200), req.apiKey)
+                throw InfobipError(502, "আপলোড হোস্ট থেকে বৈধ পাবলিক https:// লিংক পাওয়া যায়নি ($safe)")
+            }
+            activeUrl = uploadedUrl
+            activeExpiresAtMs = nowMs + TEMP_UPLOAD_TTL_MS
         }
 
-        onProgress("২/৩ পাবলিক লিংক (HEAD) যাচাই হচ্ছে…")
-        if (!uploader.verifyHeadOk(uploadedUrl)) {
+        onProgress("২/৩ পাবলিক লিংক (HEAD, ধরন ও <৪MB) যাচাই হচ্ছে…")
+        if (audioProber != null) {
+            verifyRemoteAudioUrl(activeUrl, audioProber)
+        } else if (!uploader.verifyHeadOk(activeUrl)) {
             throw InfobipError(
                 502,
                 "আপলোড হওয়া অডিও লিংকটি সরাসরি খোলা যায়নি (HEAD চেক ব্যর্থ)। ভয়েস ট্যাবের '📤 শেয়ার / সেভ' দিয়ে অন্য পাবলিক লিংক Audio URL ঘরে বসিয়ে চেষ্টা করুন।"
             )
         }
 
+        val clampedRetry = clampRetryConfigForExpiry(retryConfig, activeExpiresAtMs, nowMs)
         onProgress("৩/৩ Infobip-এ ডিজিটাল কল পাঠানো হচ্ছে…")
         return sendVoiceCall(
             baseUrlRaw = req.baseUrl,
@@ -632,9 +934,12 @@ object InfobipClient {
             toRaw = req.to,
             text = "",
             language = "bn",
-            audioFileUrl = uploadedUrl,
-            retryConfig = retryConfig,
-            transport = transport
+            audioFileUrl = activeUrl,
+            retryConfig = clampedRetry,
+            transport = transport,
+            audioProber = null,
+            audioExpiresAtMs = activeExpiresAtMs,
+            nowMs = nowMs
         )
     }
 
@@ -715,19 +1020,7 @@ object InfobipClient {
     ): List<BulkItemResult> {
         val root = try { MiniJson.parse(body) as? Map<*, *> } catch (_: Exception) { null }
         if (code !in 200..299) {
-            val reqErr = root?.get("requestError") as? Map<*, *>
-            val svcEx = reqErr?.get("serviceException") as? Map<*, *>
-            val baseText = svcEx?.get("text")?.toString().orEmpty()
-            val valErrors = svcEx?.get("validationErrors") as? Map<*, *>
-            val valSummary = valErrors?.entries?.joinToString("; ") { (k, v) ->
-                val vText = (v as? List<*>)?.joinToString(", ") ?: v?.toString().orEmpty()
-                "$k: $vText"
-            }.orEmpty()
-            val combined = listOf(baseText, valSummary).filter { it.isNotBlank() }.joinToString(" — ")
-            val detail = sanitizeErrorDetail(
-                if (combined.isNotBlank()) combined else body.take(600),
-                secretToRedact
-            )
+            val detail = extractServiceExceptionDetail(root, body, secretToRedact)
             throw InfobipError(code, friendlyError(code, detail))
         }
         val messages = root?.get("messages") as? List<*>
@@ -748,25 +1041,32 @@ object InfobipClient {
                 )
             } else {
                 val status = msgMap["status"] as? Map<*, *>
+                val errObj = msgMap["error"] as? Map<*, *>
                 val msgId = msgMap["messageId"]?.toString().orEmpty()
                 val groupName = status?.get("groupName")?.toString().orEmpty().uppercase()
-                val statusName = status?.get("name")?.toString().orEmpty().ifBlank { "ACCEPTED" }
-                val desc = sanitizeErrorDetail(
-                    status?.get("description")?.toString().orEmpty(),
-                    secretToRedact
-                ).ifBlank { "কল গ্রহণ করা হয়েছে" }
+                val statusName = status?.get("name")?.toString().orEmpty().ifBlank { "PENDING_ACCEPTED" }
+                val errorName = errObj?.get("name")?.toString().orEmpty()
+                val numericId = pickNumericErrorId(errObj, status)
+                val rawDesc = errObj?.get("description")?.toString().orEmpty()
+                    .ifBlank { status?.get("description")?.toString().orEmpty() }
+                val desc = sanitizeErrorDetail(rawDesc, secretToRedact).ifBlank { "Queue-তে গ্রহণ করা হয়েছে" }
                 val upperName = statusName.uppercase()
                 val isRejected = groupName in REJECTED_GROUPS ||
                     upperName.startsWith("REJECTED") ||
                     upperName.startsWith("UNDELIVERABLE") ||
                     upperName.startsWith("EXPIRED")
+                val finalDesc = if (isRejected) {
+                    formatRejectionReasonBn(numericId, errorName, statusName, desc)
+                } else desc
                 BulkItemResult(
                     to = normTo,
                     originalPhone = rec.phone,
                     ok = !isRejected,
                     messageId = msgId,
                     statusName = statusName,
-                    description = desc
+                    description = finalDesc,
+                    groupName = groupName,
+                    errorId = numericId
                 )
             }
         }
@@ -795,7 +1095,10 @@ object InfobipClient {
         transport: HttpTransport = defaultTransport,
         shouldStop: () -> Boolean = { false },
         onProgress: (String) -> Unit = {},
-        audioFiles: List<File> = emptyList()
+        audioFiles: List<File> = emptyList(),
+        audioProber: RemoteAudioProber? = null,
+        directAudioExpiresAtMs: Long = 0L,
+        nowMs: Long = System.currentTimeMillis()
     ): BulkCampaignResult {
         val base = normalizeBaseUrl(baseUrlRaw)
             ?: throw InfobipError(400, "ভুল Base URL — শুধু https://xxxx.api.infobip.com অনুমোদিত")
@@ -840,6 +1143,7 @@ object InfobipClient {
             throw InfobipError(400, "কিউতে পাঠানোর মতো কোনো বৈধ নম্বর নেই (ভুল: $skippedInvalid, DNC বাদ: $skippedDnc)")
         }
 
+        var uploadExpiresAtMs = 0L
         val resolvedAudioUrls = ArrayList<String>()
         if (filesToUpload.isNotEmpty()) {
             for ((fi, file) in filesToUpload.withIndex()) {
@@ -856,14 +1160,28 @@ object InfobipClient {
                 if (!isValidPublicAudioUrl(uploaded)) {
                     throw InfobipError(502, "আপলোড হোস্ট থেকে বৈধ পাবলিক https:// লিংক পাওয়া যায়নি")
                 }
-                if (!uploader.verifyHeadOk(uploaded)) {
+                if (audioProber != null) {
+                    verifyRemoteAudioUrl(uploaded, audioProber)
+                } else if (!uploader.verifyHeadOk(uploaded)) {
                     throw InfobipError(502, "আপলোড হওয়া অডিও লিংকটি সরাসরি খোলা যায়নি (HEAD চেক ব্যর্থ)")
                 }
                 resolvedAudioUrls.add(uploaded)
             }
+            uploadExpiresAtMs = nowMs + TEMP_UPLOAD_TTL_MS
         } else if (cleanDirectUrl.isNotEmpty()) {
+            if (directAudioExpiresAtMs > 0L && isAudioUrlExpiredOrExpiring(directAudioExpiresAtMs, retryConfig, nowMs)) {
+                throw InfobipError(400, "Audio URL-এর মেয়াদ শেষ বা ৫ মিনিট/রিট্রাই উইন্ডোর কম বাকি — নতুন করে আপলোড করুন।")
+            }
+            if (audioProber != null) {
+                verifyRemoteAudioUrl(cleanDirectUrl, audioProber)
+            }
             resolvedAudioUrls.add(cleanDirectUrl)
+            uploadExpiresAtMs = directAudioExpiresAtMs
         }
+
+        val effectiveRetry = if (uploadExpiresAtMs > 0L) {
+            clampRetryConfigForExpiry(retryConfig, uploadExpiresAtMs, nowMs)
+        } else retryConfig
 
         val safeBatchSize = batchSize.coerceIn(1, BULK_BATCH_SIZE)
         val batches = validBatchItems.chunked(safeBatchSize)
@@ -883,7 +1201,7 @@ object InfobipClient {
                 textTemplate = cleanTemplate,
                 language = language,
                 audioFileUrl = resolvedAudioUrls.firstOrNull().orEmpty(),
-                retryConfig = retryConfig,
+                retryConfig = effectiveRetry,
                 bulkId = "$bulkId-b${bi + 1}",
                 audioFileUrls = resolvedAudioUrls,
                 recipientOffset = offset
@@ -907,7 +1225,8 @@ object InfobipClient {
             skippedDnc = skippedDnc,
             cancelled = cancelled,
             results = allResults,
-            audioFileUrls = resolvedAudioUrls
+            audioFileUrls = resolvedAudioUrls,
+            audioExpiresAtMs = uploadExpiresAtMs
         )
     }
 
@@ -942,13 +1261,15 @@ object InfobipClient {
         val g = groupName.uppercase()
         val s = statusName.uppercase()
         val e = errorName.uppercase()
+        val hasRealError = e.isNotBlank() && e != "NO_ERROR" &&
+            (e.contains("FAIL") || e.contains("ERROR") || e.contains("INVALID") || e.contains("CREDIT"))
         return when {
             e == "VOICE_ANSWERED" || answerTime.isNotBlank() || durationSec > 0L -> EntryStatus.ANSWERED
             e.contains("NO_ANSWER") || s.contains("NO_ANSWER") -> EntryStatus.NO_ANSWER
             e.contains("BUSY") || s.contains("BUSY") -> EntryStatus.BUSY
             g == "REJECTED" || e.contains("REJECT") || s.contains("REJECT") -> EntryStatus.REJECTED
-            g == "DELIVERED" && !e.contains("FAIL") && !e.contains("ERROR") -> EntryStatus.ANSWERED
-            g in setOf("UNDELIVERABLE", "EXPIRED") || e.contains("FAIL") || e.contains("ERROR") || e.contains("INVALID") ->
+            g == "DELIVERED" && !hasRealError -> EntryStatus.ANSWERED
+            g in setOf("UNDELIVERABLE", "EXPIRED") || hasRealError ->
                 EntryStatus.FAILED
             else -> EntryStatus.UNKNOWN
         }
@@ -959,10 +1280,23 @@ object InfobipClient {
         status: EntryStatus,
         durationSec: Long,
         errorName: String,
-        description: String
+        description: String,
+        errorId: Int? = null,
+        statusName: String = ""
     ): String {
-        val tag = errorName.ifBlank { description }.trim()
-        val tagSuffix = if (tag.isNotBlank()) " ($tag)" else ""
+        val codeName = errorName.ifBlank { statusName }.trim()
+        val idPart = if (errorId != null && errorId != 0) " #$errorId" else ""
+        if (status != EntryStatus.ANSWERED && isNotEnoughCreditsError(errorId, errorName, statusName, description)) {
+            return formatRejectionReasonBn(errorId, errorName, statusName, description)
+        }
+        val tagCore = when {
+            codeName.isNotBlank() && description.isNotBlank() -> "$codeName$idPart — $description"
+            codeName.isNotBlank() -> "$codeName$idPart"
+            description.isNotBlank() -> "$description$idPart"
+            errorId != null && errorId != 0 -> "#$errorId"
+            else -> ""
+        }
+        val tagSuffix = if (tagCore.isNotBlank()) " ($tagCore)" else ""
         return when (status) {
             EntryStatus.ANSWERED ->
                 if (durationSec > 0L) "কল রিসিভ হয়েছে · কথা হয়েছে ${durationSec} সেকেন্ড$tagSuffix"
@@ -971,20 +1305,14 @@ object InfobipClient {
             EntryStatus.BUSY -> "নম্বর ব্যস্ত ছিল (Busy)$tagSuffix"
             EntryStatus.REJECTED -> "কল প্রত্যাখ্যাত (Rejected)$tagSuffix"
             EntryStatus.FAILED -> "কল ব্যর্থ (Failed)$tagSuffix"
-            else -> "কল প্রক্রিয়াধীন/অজানা$tagSuffix"
+            else -> "Queue-তে আছে, final status-এর অপেক্ষা…$tagSuffix"
         }
     }
 
     fun parseVoiceLogs(code: Int, body: String, secretToRedact: String = ""): List<VoiceLogEntry> {
         val root = try { MiniJson.parse(body) as? Map<*, *> } catch (_: Exception) { null }
         if (code !in 200..299) {
-            val reqErr = root?.get("requestError") as? Map<*, *>
-            val svcEx = reqErr?.get("serviceException") as? Map<*, *>
-            val baseText = svcEx?.get("text")?.toString().orEmpty()
-            val detail = sanitizeErrorDetail(
-                if (baseText.isNotBlank()) baseText else body.take(600),
-                secretToRedact
-            )
+            val detail = extractServiceExceptionDetail(root, body, secretToRedact)
             throw InfobipError(code, friendlyError(code, detail))
         }
         val results = (root?.get("results") as? List<*>) ?: emptyList<Any>()
@@ -996,27 +1324,35 @@ object InfobipClient {
             val statusObj = m["status"] as? Map<*, *>
             val errObj = m["error"] as? Map<*, *>
             val vcObj = m["voiceCall"] as? Map<*, *>
-            val groupName = statusObj?.get("groupName")?.toString().orEmpty()
+            val groupName = statusObj?.get("groupName")?.toString().orEmpty().uppercase()
             val statusName = statusObj?.get("name")?.toString().orEmpty()
             val errorName = errObj?.get("name")?.toString().orEmpty()
+            val numericId = pickNumericErrorId(errObj, statusObj)
             val descRaw = errObj?.get("description")?.toString().orEmpty()
                 .ifBlank { statusObj?.get("description")?.toString().orEmpty() }
             val desc = sanitizeErrorDetail(descRaw, secretToRedact)
             val durationSec = ((vcObj?.get("duration") ?: m["duration"]) as? Number)?.toLong() ?: 0L
             val answerTime = vcObj?.get("answerTime")?.toString().orEmpty()
             val mapped = mapLogToEntryStatus(groupName, statusName, errorName, durationSec, answerTime)
-            val summary = buildStructuredSummaryBn(mapped, durationSec, errorName, desc)
+            val isDelivered = groupName == "DELIVERED" && mapped == EntryStatus.ANSWERED
+            val isTerminal = groupName in TERMINAL_GROUPS || mapped in setOf(
+                EntryStatus.ANSWERED, EntryStatus.NO_ANSWER, EntryStatus.BUSY, EntryStatus.REJECTED, EntryStatus.FAILED
+            )
+            val summary = buildStructuredSummaryBn(mapped, durationSec, errorName, desc, numericId, statusName)
             VoiceLogEntry(
                 messageId = msgId,
                 to = normTo,
                 groupName = groupName,
                 statusName = statusName,
                 errorName = errorName,
+                errorId = numericId,
                 description = desc,
                 durationSec = durationSec,
                 answerTime = answerTime,
                 mappedStatus = mapped,
-                summaryBn = summary
+                summaryBn = summary,
+                isTerminal = isTerminal,
+                isDelivered = isDelivered
             )
         }
     }

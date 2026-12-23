@@ -532,7 +532,7 @@ class CoreTest {
         assertTrue(!errMsg.contains(fakeKey))
         assertTrue(errMsg.contains("[REDACTED]"))
 
-        // 2xx with per-message REJECTED status must throw InfobipError
+        // 2xx with per-message REJECTED status must throw InfobipError with HTTP code
         var rejectedThrew = false
         try {
             InfobipClient.parseResponse(
@@ -540,9 +540,41 @@ class CoreTest {
                 """{"messages":[{"to":"8801636410157","messageId":"mid-r","status":{"groupName":"REJECTED","name":"REJECTED_DESTINATION","description":"Destination not allowed on trial"}}]}"""
             )
         } catch (e: InfobipClient.InfobipError) {
-            rejectedThrew = e.message.orEmpty().contains("REJECTED_DESTINATION")
+            val m = e.message.orEmpty()
+            rejectedThrew = m.contains("HTTP 200") && m.contains("REJECTED_DESTINATION")
         }
         assertTrue(rejectedThrew)
+
+        // HTTP 404 must explicitly show HTTP 404 + Infobip detail (never hide HTTP code as Base URL only)
+        var err404 = ""
+        try {
+            InfobipClient.parseResponse(
+                404,
+                """{"requestError":{"serviceException":{"text":"Resource not found on server"}}}"""
+            )
+        } catch (e: InfobipClient.InfobipError) {
+            err404 = e.message.orEmpty()
+        }
+        assertTrue(err404.contains("HTTP 404"))
+        assertTrue(err404.contains("Resource not found on server"))
+        assertTrue(!err404.contains("Base URL ঠিক নয়"))
+
+        // Public audio URL validation
+        assertTrue(InfobipClient.isValidPublicAudioUrl("https://litterbox.catbox.moe/abc123.m4a"))
+        assertTrue(!InfobipClient.isValidPublicAudioUrl("http://litterbox.catbox.moe/abc123.m4a"))
+        assertTrue(!InfobipClient.isValidPublicAudioUrl("https://user@example.com/a.mp3"))
+        assertTrue(!InfobipClient.isValidPublicAudioUrl("https://"))
+
+        // Legacy Calls API cached config ID cleanup
+        val fakePrefs = mutableMapOf("infobipCallsConfigId" to "old-broken-id", "infobipTo" to "8801636410157")
+        val cleared = InfobipClient.clearLegacyCallsConfig(
+            hasKey = { fakePrefs.containsKey(it) },
+            removeKey = { fakePrefs.remove(it) }
+        )
+        assertTrue(cleared)
+        assertTrue(!fakePrefs.containsKey("infobipCallsConfigId"))
+        assertEquals("8801636410157", fakePrefs["infobipTo"])
+        assertTrue(!InfobipClient.clearLegacyCallsConfig({ fakePrefs.containsKey(it) }, { fakePrefs.remove(it) }))
     }
 
     @Test fun infobipFakeTransportIntegration() {
@@ -561,7 +593,7 @@ class CoreTest {
             )
         }
 
-        // 1. Optional blank From + Bangla-digit To + legacy bn-BD -> proven shape (language "bn", no voice, no from)
+        // 1. Optional blank From + Bangla-digit To + legacy bn-BD -> proven shape (language "bn", no voice, no from, no retry by default)
         val fakeKey = "dummy-key-for-unit-test-only"
         val res = InfobipClient.sendVoiceCall(
             baseUrlRaw = "4kp1l8.api.infobip.com",
@@ -586,10 +618,13 @@ class CoreTest {
         assertEquals("8801636410157", dest0["to"])
         assertEquals("bn", msg["language"])
         assertEquals("হ্যালো টেস্ট", msg["text"])
+        assertEquals(45, (msg["ringTimeout"] as Number).toInt())
+        assertEquals(30, (msg["validityPeriod"] as Number).toInt())
+        assertTrue(!msg.containsKey("retry"))
         assertTrue(!msg.containsKey("voice"))
         assertTrue(!msg.containsKey("from"))
 
-        // 2. Filled optional From is included cleanly
+        // 2. Filled optional From + retryEnabled=true -> ringTimeout 45, validityPeriod 30, retry 2/2/4
         InfobipClient.sendVoiceCall(
             baseUrlRaw = "https://4kp1l8.api.infobip.com",
             apiKey = fakeKey,
@@ -597,10 +632,17 @@ class CoreTest {
             toRaw = "8801636410157",
             text = "হ্যালো",
             language = "bn",
+            retryConfig = InfobipClient.CallRetryConfig(retryEnabled = true),
             transport = okTransport
         )
-        val msgWithFrom = ((MiniJson.parse(capturedBody) as Map<*, *>)["messages"] as List<*>)[0] as Map<*, *>
-        assertEquals("8801636410157", msgWithFrom["from"])
+        val msgWithRetry = ((MiniJson.parse(capturedBody) as Map<*, *>)["messages"] as List<*>)[0] as Map<*, *>
+        assertEquals("8801636410157", msgWithRetry["from"])
+        assertEquals(45, (msgWithRetry["ringTimeout"] as Number).toInt())
+        assertEquals(30, (msgWithRetry["validityPeriod"] as Number).toInt())
+        val retryObj = msgWithRetry["retry"] as Map<*, *>
+        assertEquals(2, (retryObj["minPeriod"] as Number).toInt())
+        assertEquals(2, (retryObj["maxPeriod"] as Number).toInt())
+        assertEquals(4, (retryObj["maxCount"] as Number).toInt())
 
         // 3. Invalid host or invalid To fails BEFORE HTTP call is sent
         val beforeBad = callCount
@@ -635,175 +677,151 @@ class CoreTest {
         assertEquals(beforeBad, callCount)
     }
 
-    @Test fun infobipCallsApiUploadAndPlayIntegration() {
+    @Test fun infobipAudioFileUrlUploadIntegration() {
         assertEquals("audio/mpeg", InfobipClient.audioMimeType("voice.mp3"))
         assertEquals("audio/wav", InfobipClient.audioMimeType("reply.WAV"))
         assertEquals("audio/mp4", InfobipClient.audioMimeType("rec.m4a"))
         assertEquals("audio/ogg", InfobipClient.audioMimeType("clip.ogg"))
         assertEquals("audio/aac", InfobipClient.audioMimeType("clip.aac"))
 
-        val tmpDir = java.io.File.createTempFile("ibtest", "dir").apply {
+        val tmpDir = java.io.File.createTempFile("ibaudio", "dir").apply {
             delete()
             mkdirs()
         }
         try {
-            val wavFile = java.io.File(tmpDir, "order_voice.wav").apply {
-                writeBytes(ByteArray(256) { 1 })
+            // m4a must be accepted for audioFileUrl flow
+            val m4aFile = java.io.File(tmpDir, "customer_secret_name.m4a").apply {
+                writeBytes(ByteArray(512) { 7 })
             }
-            val fakeKey = "dummy-calls-key-for-unit-test"
-            val calls = mutableListOf<String>()
-            var capturedCreateBody = ""
-            var capturedPlayBody = ""
-            var pollCount = 0
+            InfobipClient.validateAudioFile(m4aFile)
 
-            val transport = object : InfobipClient.CallsTransport {
-                override fun get(url: String, authHeader: String): InfobipClient.HttpResp {
-                    calls.add("GET $url")
-                    assertEquals("App $fakeKey", authHeader)
-                    return when {
-                        url.endsWith("/calls/1/configurations") ->
-                            InfobipClient.HttpResp(200, """{"results":[]}""")
-                        url.endsWith("/calls/1/calls/call-123") -> {
-                            pollCount++
-                            val st = if (pollCount == 1) "RINGING" else "ESTABLISHED"
-                            InfobipClient.HttpResp(200, """{"id":"call-123","state":"$st"}""")
-                        }
-                        else -> InfobipClient.HttpResp(404, """{}""")
-                    }
-                }
+            val fakeKey = "dummy-infobip-key-never-uploaded"
+            var uploadedFileName = ""
+            var uploadedMime = ""
+            var headCheckedUrl = ""
+            var capturedInfobipUrl = ""
+            var capturedInfobipAuth = ""
+            var capturedInfobipBody = ""
+            val steps = mutableListOf<String>()
 
-                override fun postJson(url: String, authHeader: String, body: String): InfobipClient.HttpResp {
-                    calls.add("POST $url")
-                    assertEquals("App $fakeKey", authHeader)
-                    return when {
-                        url.endsWith("/calls/1/configurations") ->
-                            InfobipClient.HttpResp(201, """{"id":"cfg-auto-1","name":"SIM Voice Call"}""")
-                        url.endsWith("/calls/1/calls") -> {
-                            capturedCreateBody = body
-                            InfobipClient.HttpResp(200, """{"id":"call-123","state":"CALLING"}""")
-                        }
-                        url.endsWith("/calls/1/calls/call-123/play") -> {
-                            capturedPlayBody = body
-                            InfobipClient.HttpResp(200, """{"status":"PLAYING"}""")
-                        }
-                        else -> InfobipClient.HttpResp(500, """{}""")
-                    }
-                }
-
-                override fun postMultipartFile(
-                    url: String,
-                    authHeader: String,
+            val fakeUploader = object : InfobipClient.TempAudioUploader {
+                override fun uploadAndGetPublicUrl(
                     file: java.io.File,
+                    unguessableName: String,
                     mimeType: String
-                ): InfobipClient.HttpResp {
-                    calls.add("UPLOAD $url ($mimeType)")
-                    assertEquals("App $fakeKey", authHeader)
-                    assertEquals("order_voice.wav", file.name)
-                    return InfobipClient.HttpResp(200, """{"id":"file-abc","fileFormat":"WAV"}""")
+                ): String {
+                    uploadedFileName = unguessableName
+                    uploadedMime = mimeType
+                    assertTrue(!unguessableName.contains("customer_secret_name"))
+                    assertTrue(unguessableName.endsWith(".m4a"))
+                    return "https://litterbox.catbox.moe/rand987.m4a"
+                }
+
+                override fun verifyHeadOk(publicUrl: String): Boolean {
+                    headCheckedUrl = publicUrl
+                    return true
                 }
             }
+            val fakeTransport = InfobipClient.HttpTransport { url, auth, body ->
+                capturedInfobipUrl = url
+                capturedInfobipAuth = auth
+                capturedInfobipBody = body
+                InfobipClient.HttpResp(
+                    200,
+                    """{"messages":[{"to":"8801636410157","messageId":"mid-audio-1","status":{"groupName":"PENDING","name":"PENDING_ACCEPTED","description":"Accepted"}}]}"""
+                )
+            }
 
-            val progresses = mutableListOf<String>()
-            val res = InfobipClient.sendRecordedVoiceCall(
+            val res = InfobipClient.uploadAndSendAudioCall(
                 baseUrlRaw = "4kp1l8.api.infobip.com",
                 apiKey = fakeKey,
                 fromRaw = "",
                 toRaw = "০১৬৩৬৪১০১৫৭",
-                audioFile = wavFile,
-                savedCallsConfigId = "",
-                transport = transport,
-                pollIntervalMs = 1L,
-                maxWaitMs = 10L,
-                sleepFn = {},
-                onProgress = { progresses.add(it) }
+                audioFile = m4aFile,
+                retryConfig = InfobipClient.CallRetryConfig(retryEnabled = true),
+                uploader = fakeUploader,
+                transport = fakeTransport,
+                onProgress = { steps.add(it) }
             )
             assertTrue(res.ok)
-            assertEquals("file-abc", res.fileId)
-            assertEquals("call-123", res.callId)
-            assertEquals("cfg-auto-1", res.callsConfigurationId)
-            assertEquals(
-                listOf(
-                    "UPLOAD https://4kp1l8.api.infobip.com/calls/1/files (audio/wav)",
-                    "GET https://4kp1l8.api.infobip.com/calls/1/configurations",
-                    "POST https://4kp1l8.api.infobip.com/calls/1/configurations",
-                    "POST https://4kp1l8.api.infobip.com/calls/1/calls",
-                    "GET https://4kp1l8.api.infobip.com/calls/1/calls/call-123",
-                    "GET https://4kp1l8.api.infobip.com/calls/1/calls/call-123",
-                    "POST https://4kp1l8.api.infobip.com/calls/1/calls/call-123/play"
-                ),
-                calls
-            )
-            val createMap = MiniJson.parse(capturedCreateBody) as Map<*, *>
-            assertEquals("cfg-auto-1", createMap["callsConfigurationId"])
-            assertTrue(!createMap.containsKey("from"))
-            val endpoint = createMap["endpoint"] as Map<*, *>
-            assertEquals("PHONE", endpoint["type"])
-            assertEquals("8801636410157", endpoint["phoneNumber"])
+            assertEquals("mid-audio-1", res.messageId)
+            assertEquals("https://litterbox.catbox.moe/rand987.m4a", res.audioFileUrl)
+            assertEquals("audio/mp4", uploadedMime)
+            assertTrue(uploadedFileName.endsWith(".m4a") && uploadedFileName.length > 20)
+            assertEquals("https://litterbox.catbox.moe/rand987.m4a", headCheckedUrl)
+            assertEquals("https://4kp1l8.api.infobip.com/tts/3/advanced", capturedInfobipUrl)
+            assertEquals("App $fakeKey", capturedInfobipAuth)
+            assertEquals(3, steps.size)
 
-            val playMap = MiniJson.parse(capturedPlayBody) as Map<*, *>
-            val content = playMap["content"] as Map<*, *>
-            assertEquals("FILE", content["type"])
-            assertEquals("file-abc", content["fileId"])
-            assertTrue(progresses.isNotEmpty())
+            val msg = ((MiniJson.parse(capturedInfobipBody) as Map<*, *>)["messages"] as List<*>)[0] as Map<*, *>
+            val dest0 = (msg["destinations"] as List<*>)[0] as Map<*, *>
+            assertEquals("8801636410157", dest0["to"])
+            assertEquals("https://litterbox.catbox.moe/rand987.m4a", msg["audioFileUrl"])
+            assertTrue(!msg.containsKey("text"))
+            assertTrue(!msg.containsKey("language"))
+            assertTrue(!msg.containsKey("voice"))
+            assertTrue(!msg.containsKey("from"))
+            assertEquals(45, (msg["ringTimeout"] as Number).toInt())
+            assertEquals(30, (msg["validityPeriod"] as Number).toInt())
+            assertEquals(4, ((msg["retry"] as Map<*, *>)["maxCount"] as Number).toInt())
 
-            // Unanswered NO_ANSWER call must NOT call /play
-            var playCalledOnReject = false
-            val noAnswerTransport = object : InfobipClient.CallsTransport {
-                override fun get(url: String, authHeader: String) =
-                    InfobipClient.HttpResp(200, """{"id":"call-no","state":"NO_ANSWER"}""")
-                override fun postJson(url: String, authHeader: String, body: String): InfobipClient.HttpResp {
-                    if (url.endsWith("/play")) playCalledOnReject = true
-                    return InfobipClient.HttpResp(200, """{"id":"call-no","state":"CALLING"}""")
+            // Failed HEAD check must abort BEFORE calling Infobip
+            var infobipCalls = 0
+            val countTransport = InfobipClient.HttpTransport { _, _, _ ->
+                infobipCalls++
+                InfobipClient.HttpResp(200, "{}")
+            }
+            val badHeadUploader = object : InfobipClient.TempAudioUploader {
+                override fun uploadAndGetPublicUrl(file: java.io.File, unguessableName: String, mimeType: String) =
+                    "https://litterbox.catbox.moe/deadlink.m4a"
+                override fun verifyHeadOk(publicUrl: String) = false
+            }
+            var headFailed = false
+            try {
+                InfobipClient.uploadAndSendAudioCall(
+                    baseUrlRaw = "https://4kp1l8.api.infobip.com",
+                    apiKey = fakeKey,
+                    fromRaw = "",
+                    toRaw = "8801636410157",
+                    audioFile = m4aFile,
+                    uploader = badHeadUploader,
+                    transport = countTransport
+                )
+            } catch (e: InfobipClient.InfobipError) {
+                headFailed = e.message.orEmpty().contains("HEAD")
+            }
+            assertTrue(headFailed)
+            assertEquals(0, infobipCalls)
+
+            // Exact 4 MB boundary (>= 4 MB) must fail BEFORE upload or Infobip call
+            val fourMbFile = java.io.File(tmpDir, "limit.mp3").apply {
+                writeBytes(ByteArray(4 * 1024 * 1024))
+            }
+            var uploadCalls = 0
+            val countUploader = object : InfobipClient.TempAudioUploader {
+                override fun uploadAndGetPublicUrl(file: java.io.File, unguessableName: String, mimeType: String): String {
+                    uploadCalls++
+                    return "https://litterbox.catbox.moe/x.mp3"
                 }
-                override fun postMultipartFile(url: String, authHeader: String, file: java.io.File, mimeType: String) =
-                    InfobipClient.HttpResp(200, """{"id":"file-xyz"}""")
+                override fun verifyHeadOk(publicUrl: String) = true
             }
-            var noAnswerThrew = false
+            var limitThrew = false
             try {
-                InfobipClient.sendRecordedVoiceCall(
+                InfobipClient.uploadAndSendAudioCall(
                     baseUrlRaw = "https://4kp1l8.api.infobip.com",
                     apiKey = fakeKey,
                     fromRaw = "",
                     toRaw = "8801636410157",
-                    audioFile = wavFile,
-                    savedCallsConfigId = "cfg-cached",
-                    transport = noAnswerTransport,
-                    pollIntervalMs = 1L,
-                    maxWaitMs = 5L,
-                    sleepFn = {}
+                    audioFile = fourMbFile,
+                    uploader = countUploader,
+                    transport = countTransport
                 )
             } catch (e: InfobipClient.InfobipError) {
-                noAnswerThrew = e.message.orEmpty().contains("NO_ANSWER")
+                limitThrew = e.message.orEmpty().contains("৪ MB")
             }
-            assertTrue(noAnswerThrew)
-            assertTrue(!playCalledOnReject)
-
-            // Oversized (>4 MB) file fails BEFORE any HTTP call
-            val bigFile = java.io.File(tmpDir, "huge.mp3").apply {
-                writeBytes(ByteArray((4 * 1024 * 1024) + 10))
-            }
-            var httpHit = 0
-            val countTransport = object : InfobipClient.CallsTransport {
-                override fun get(url: String, authHeader: String): InfobipClient.HttpResp { httpHit++; return InfobipClient.HttpResp(200, "{}") }
-                override fun postJson(url: String, authHeader: String, body: String): InfobipClient.HttpResp { httpHit++; return InfobipClient.HttpResp(200, "{}") }
-                override fun postMultipartFile(url: String, authHeader: String, file: java.io.File, mimeType: String): InfobipClient.HttpResp { httpHit++; return InfobipClient.HttpResp(200, "{}") }
-            }
-            var bigThrew = false
-            try {
-                InfobipClient.sendRecordedVoiceCall(
-                    baseUrlRaw = "https://4kp1l8.api.infobip.com",
-                    apiKey = fakeKey,
-                    fromRaw = "",
-                    toRaw = "8801636410157",
-                    audioFile = bigFile,
-                    transport = countTransport,
-                    sleepFn = {}
-                )
-            } catch (e: InfobipClient.InfobipError) {
-                bigThrew = e.message.orEmpty().contains("৪ MB")
-            }
-            assertTrue(bigThrew)
-            assertEquals(0, httpHit)
+            assertTrue(limitThrew)
+            assertEquals(0, uploadCalls)
+            assertEquals(0, infobipCalls)
         } finally {
             tmpDir.deleteRecursively()
         }

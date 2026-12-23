@@ -103,7 +103,22 @@ object Prefs {
     const val INFOBIP_LANG = "infobipLang"
     const val INFOBIP_AUDIO_URL = "infobipAudioUrl"
     const val INFOBIP_MESSAGE = "infobipMessage"
-    const val INFOBIP_CALLS_CONFIG_ID = "infobipCallsConfigId"
+    const val INFOBIP_RETRY_ENABLED = "infobipRetryEnabled"
+    const val LEGACY_INFOBIP_CALLS_CONFIG_ID = "infobipCallsConfigId"
+
+    /** পুরোনো Calls API-এর ক্যাশ করা config ID মুছে ফেলে। */
+    fun clearLegacyInfobipCallsConfig(ctx: Context): Boolean {
+        val prefs = p(ctx)
+        var removed = false
+        InfobipClient.clearLegacyCallsConfig(
+            hasKey = { prefs.contains(it) },
+            removeKey = { key ->
+                prefs.edit().remove(key).apply()
+                removed = true
+            }
+        )
+        return removed
+    }
 
     fun calledOrderIds(ctx: Context): MutableSet<String> =
         (p(ctx).getStringSet(CALLED_ORDER_IDS, emptySet()) ?: emptySet()).toMutableSet()

@@ -169,6 +169,9 @@ class MainActivity : Activity() {
 
     private lateinit var loopbackHwPill: TextView
     private lateinit var loopbackVolLabel: TextView
+    private lateinit var loopbackBoostLabel: TextView
+    private lateinit var loopbackBoostSeek: SeekBar
+    private lateinit var loopbackBoostHint: TextView
     private lateinit var loopbackMeterBar: ProgressBar
     private lateinit var loopbackTestResult: TextView
     private lateinit var loopbackTestBtn: Button
@@ -948,8 +951,50 @@ class MainActivity : Activity() {
                 override fun onStopTrackingTouch(s: SeekBar?) {}
             })
         })
-        check(loopbackCard, "লুপব্যাক অবস্থায় ভলিউম বুস্ট (+11dB)", Prefs.LOOPBACK_BOOST, true)
+        val initBoostDb = AudioRouter.effectiveLoopbackBoostDb(this)
+        val initBoostOn = Prefs.getBool(this, Prefs.LOOPBACK_BOOST, true)
+        check(loopbackCard, "লুপব্যাক অবস্থায় ভলিউম বুস্ট চালু রাখুন", Prefs.LOOPBACK_BOOST, true) { on ->
+            if (::loopbackBoostSeek.isInitialized) {
+                loopbackBoostSeek.isEnabled = on
+                loopbackBoostSeek.alpha = if (on) 1f else 0.45f
+            }
+            if (::loopbackBoostHint.isInitialized) {
+                loopbackBoostHint.text = if (on) {
+                    AudioRouteLogic.boostLevelWarningBn(AudioRouter.effectiveLoopbackBoostDb(this))
+                } else {
+                    "বুস্ট বন্ধ — শুধু লুপব্যাক ভলিউম লেভেল কাজ করবে"
+                }
+            }
+        }
+        loopbackBoostLabel = label(loopbackCard, "লুপব্যাক বুস্ট লেভেল: +${initBoostDb}dB", 13f, UiKit.TEXT_MUTED)
+        loopbackBoostSeek = SeekBar(this).apply {
+            max = 15 // 0..15 dB
+            progress = initBoostDb
+            isEnabled = initBoostOn
+            alpha = if (initBoostOn) 1f else 0.45f
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
+                    val db = AudioRouteLogic.clampLoopbackBoostDb(p)
+                    loopbackBoostLabel.text = "লুপব্যাক বুস্ট লেভেল: +${db}dB"
+                    if (::loopbackBoostHint.isInitialized) {
+                        loopbackBoostHint.text = AudioRouteLogic.boostLevelWarningBn(db)
+                    }
+                    if (fromUser) Prefs.putInt(this@MainActivity, Prefs.LOOPBACK_BOOST_DB, db)
+                }
+                override fun onStartTrackingTouch(s: SeekBar?) {}
+                override fun onStopTrackingTouch(s: SeekBar?) {}
+            })
+        }
+        loopbackCard.addView(loopbackBoostSeek)
+        loopbackBoostHint = label(
+            loopbackCard,
+            if (initBoostOn) AudioRouteLogic.boostLevelWarningBn(initBoostDb)
+            else "বুস্ট বন্ধ — শুধু লুপব্যাক ভলিউম লেভেল কাজ করবে",
+            11f,
+            UiKit.TEXT_MUTED
+        )
         check(loopbackCard, "কণ্ঠ স্পষ্টতা ইকুয়ালাইজার (ভয়েস EQ)", Prefs.LOOPBACK_CLARITY_EQ, true)
+        check(loopbackCard, "শব্দ ফাটা রোধ (অডিও লিমিটার)", Prefs.LOOPBACK_LIMITER, true)
         loopbackTestBtn = btn(loopbackCard, "🎙 লুপব্যাক কেবল টেস্ট (মাইক যাচাই)", UiKit.BtnStyle.TONAL) {
             startLoopbackTest()
         }

@@ -5,8 +5,10 @@ import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
+import android.media.audiofx.DynamicsProcessing
 import android.media.audiofx.Equalizer
 import android.media.audiofx.LoudnessEnhancer
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -36,6 +38,8 @@ object VoicePlayer {
     private var ttsEnhancer: LoudnessEnhancer? = null
     private var mediaEq: Equalizer? = null
     private var ttsEq: Equalizer? = null
+    private var mediaDynamics: DynamicsProcessing? = null
+    private var ttsDynamics: DynamicsProcessing? = null
     private val handler = Handler(Looper.getMainLooper())
 
     private var remainingRepeats = 0
@@ -378,12 +382,17 @@ object VoicePlayer {
         val useClarityEq = ctx != null &&
             AudioRouter.isWiredLoopbackTarget(ctx) &&
             Prefs.getBool(ctx, Prefs.LOOPBACK_CLARITY_EQ, true)
+        val useLimiter = ctx != null &&
+            AudioRouter.isWiredLoopbackTarget(ctx) &&
+            AudioRouter.isLoopbackLimiterEnabled(ctx)
         val params = Bundle().apply { putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f) }
         try { ttsEnhancer?.release() } catch (_: Exception) {}
         ttsEnhancer = null
         try { ttsEq?.release() } catch (_: Exception) {}
         ttsEq = null
-        if ((boostOn || useClarityEq) && ctx != null) {
+        try { ttsDynamics?.release() } catch (_: Exception) {}
+        ttsDynamics = null
+        if ((boostOn || useClarityEq || useLimiter) && ctx != null) {
             try {
                 val am = ctx.getSystemService(AudioManager::class.java)
                 val sid = am?.generateAudioSessionId() ?: AudioManager.ERROR
@@ -391,15 +400,22 @@ object VoicePlayer {
                     params.putInt(TextToSpeech.Engine.KEY_PARAM_SESSION_ID, sid)
                     if (boostOn) {
                         val gainMb = AudioRouteLogic.effectiveBoostGainMb(
-                            AudioRouter.currentTargetRoute(ctx), 800
+                            route = AudioRouter.currentTargetRoute(ctx),
+                            speakerGainMb = 800,
+                            loopbackBoostDb = AudioRouter.effectiveLoopbackBoostDb(ctx)
                         )
-                        ttsEnhancer = LoudnessEnhancer(sid).apply {
-                            setTargetGain(gainMb)
-                            enabled = true
+                        if (gainMb > 0) {
+                            ttsEnhancer = LoudnessEnhancer(sid).apply {
+                                setTargetGain(gainMb)
+                                enabled = true
+                            }
                         }
                     }
                     if (useClarityEq) {
                         applyClarityEqualizer(sid) { ttsEq = it }
+                    }
+                    if (useLimiter) {
+                        applyAntiClipLimiter(sid) { ttsDynamics = it }
                     }
                 }
             } catch (_: Exception) {}
@@ -456,12 +472,16 @@ object VoicePlayer {
             mp.setOnPreparedListener { p ->
                 if (boostOn) {
                     try {
-                        val route = lastCtx?.let { AudioRouter.currentTargetRoute(it) }
+                        val ctxNow = lastCtx
+                        val route = ctxNow?.let { AudioRouter.currentTargetRoute(it) }
                             ?: TargetCallRoute.SPEAKER
-                        val gainMb = AudioRouteLogic.effectiveBoostGainMb(route, 700)
-                        enhancer = LoudnessEnhancer(p.audioSessionId).apply {
-                            setTargetGain(gainMb)
-                            enabled = true
+                        val loopbackDb = ctxNow?.let { AudioRouter.effectiveLoopbackBoostDb(it) } ?: 11
+                        val gainMb = AudioRouteLogic.effectiveBoostGainMb(route, 700, loopbackDb)
+                        if (gainMb > 0) {
+                            enhancer = LoudnessEnhancer(p.audioSessionId).apply {
+                                setTargetGain(gainMb)
+                                enabled = true
+                            }
                         }
                     } catch (e: Exception) { /* বুস্ট না হলেও চলবে */ }
                 }
@@ -473,6 +493,15 @@ object VoicePlayer {
                     try { mediaEq?.release() } catch (_: Exception) {}
                     mediaEq = null
                     applyClarityEqualizer(p.audioSessionId) { mediaEq = it }
+                }
+                val useLimiter = lastCtx?.let {
+                    AudioRouter.isWiredLoopbackTarget(it) &&
+                        AudioRouter.isLoopbackLimiterEnabled(it)
+                } == true
+                if (useLimiter) {
+                    try { mediaDynamics?.release() } catch (_: Exception) {}
+                    mediaDynamics = null
+                    applyAntiClipLimiter(p.audioSessionId) { mediaDynamics = it }
                 }
                 p.start()
             }
@@ -536,7 +565,44 @@ object VoicePlayer {
         }
     }
 
+    private fun applyAntiClipLimiter(sessionId: Int, assign: (DynamicsProcessing?) -> Unit) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+            assign(null)
+            return
+        }
+        try {
+            val cfg = DynamicsProcessing.Config.Builder(
+                DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
+                2,
+                false, 0,
+                false, 0,
+                false, 0,
+                true
+            ).build()
+            val dp = DynamicsProcessing(0, sessionId, cfg)
+            val limiter = DynamicsProcessing.Limiter(
+                true,   // inUse
+                true,   // enabled
+                0,      // linkGroup
+                2.0f,   // attackTime ms
+                60.0f,  // releaseTime ms
+                8.0f,   // ratio
+                -1.0f,  // threshold dB
+                0.0f    // postGain dB
+            )
+            dp.setLimiterAllChannelsTo(limiter)
+            dp.enabled = true
+            assign(dp)
+        } catch (_: Exception) {
+            assign(null)
+        }
+    }
+
     private fun releasePlayer() {
+        try { ttsDynamics?.release() } catch (_: Exception) {}
+        ttsDynamics = null
+        try { mediaDynamics?.release() } catch (_: Exception) {}
+        mediaDynamics = null
         try { ttsEq?.release() } catch (_: Exception) {}
         ttsEq = null
         try { mediaEq?.release() } catch (_: Exception) {}

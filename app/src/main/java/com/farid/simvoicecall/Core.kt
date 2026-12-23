@@ -1305,8 +1305,24 @@ object AudioRouteLogic {
         else -> 0
     }
 
-    fun effectiveBoostGainMb(route: TargetCallRoute, speakerGainMb: Int): Int = when (route) {
+    fun clampLoopbackBoostDb(db: Int): Int = db.coerceIn(0, 15)
+
+    fun effectiveBoostGainMb(route: TargetCallRoute, speakerGainMb: Int): Int =
+        effectiveBoostGainMb(route, speakerGainMb, loopbackBoostDb = 11)
+
+    fun effectiveBoostGainMb(
+        route: TargetCallRoute,
+        speakerGainMb: Int,
+        loopbackBoostDb: Int
+    ): Int = when (route) {
         TargetCallRoute.SPEAKER -> speakerGainMb
-        TargetCallRoute.WIRED_LOOPBACK -> 1100
+        TargetCallRoute.WIRED_LOOPBACK -> clampLoopbackBoostDb(loopbackBoostDb) * 100
+    }
+
+    fun boostLevelWarningBn(db: Int): String = when (val clamped = clampLoopbackBoostDb(db)) {
+        0 -> "অতিরিক্ত বুস্ট বন্ধ — শুধু স্বাভাবিক ভলিউম চলবে"
+        in 1..10 -> "নিরাপদ ও পরিষ্কার বুস্ট (+${clamped}dB)"
+        in 11..13 -> "জোরালো বুস্ট (+${clamped}dB) — বেশিরভাগ ইয়ারফোনে পরিষ্কার শোনাবে"
+        else -> "সর্বোচ্চ বুস্ট (+${clamped}dB) — শব্দ ফাটলে একটু কমিয়ে নিন"
     }
 }

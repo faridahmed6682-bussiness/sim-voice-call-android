@@ -103,6 +103,12 @@ object AudioRouter {
     fun effectiveLoopbackVolumePct(ctx: Context): Int =
         Prefs.getInt(ctx, Prefs.LOOPBACK_VOLUME_PCT, 95).coerceIn(25, 100)
 
+    fun effectiveLoopbackBoostDb(ctx: Context): Int =
+        AudioRouteLogic.clampLoopbackBoostDb(Prefs.getInt(ctx, Prefs.LOOPBACK_BOOST_DB, 11))
+
+    fun isLoopbackLimiterEnabled(ctx: Context): Boolean =
+        Prefs.getBool(ctx, Prefs.LOOPBACK_LIMITER, true)
+
     fun lastTestWavFile(ctx: Context): java.io.File =
         java.io.File(ctx.cacheDir, "loopback_test.wav")
 }

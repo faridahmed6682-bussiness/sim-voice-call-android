@@ -464,5 +464,13 @@ class CoreTest {
 
         assertEquals(800, AudioRouteLogic.effectiveBoostGainMb(TargetCallRoute.SPEAKER, 800))
         assertEquals(1100, AudioRouteLogic.effectiveBoostGainMb(TargetCallRoute.WIRED_LOOPBACK, 800))
+        assertEquals(0, AudioRouteLogic.effectiveBoostGainMb(TargetCallRoute.WIRED_LOOPBACK, 800, -5))
+        assertEquals(1500, AudioRouteLogic.effectiveBoostGainMb(TargetCallRoute.WIRED_LOOPBACK, 800, 22))
+        assertEquals(1400, AudioRouteLogic.effectiveBoostGainMb(TargetCallRoute.WIRED_LOOPBACK, 800, 14))
+        assertEquals(800, AudioRouteLogic.effectiveBoostGainMb(TargetCallRoute.SPEAKER, 800, 15))
+        assertTrue(AudioRouteLogic.boostLevelWarningBn(0).contains("বন্ধ"))
+        assertTrue(AudioRouteLogic.boostLevelWarningBn(8).contains("নিরাপদ"))
+        assertTrue(AudioRouteLogic.boostLevelWarningBn(12).contains("জোরালো"))
+        assertTrue(AudioRouteLogic.boostLevelWarningBn(15).contains("সর্বোচ্চ"))
     }
 }

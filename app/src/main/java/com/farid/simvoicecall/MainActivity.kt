@@ -174,14 +174,14 @@ class MainActivity : Activity() {
     }
 
     enum class SubPage(val titleBn: String, val subtitleBn: String, val iconRes: Int) {
-        GEMINI_KEYS("Gemini API পুল ও স্ক্রিপ্ট", "একাধিক key, অটো ফলব্যাক ও AI স্ক্রিপ্ট", R.drawable.ic_ai),
-        INCOMING_AI("ইনকামিং AI সেটিংস", "অটো-রিসিভ, সময়সূচি ও কণ্ঠ নির্বাচন", R.drawable.ic_voice),
-        AI_LOGS("AI কল সারাংশ ও সার্চ", "সারাংশ, ফিল্টার ও এক-ট্যাপ SMS", R.drawable.ic_log),
-        VIP_DNC("VIP ও ব্লক লিস্ট (DNC)", "জরুরি বাইপাস, DNC ও SMS টেমপ্লেট", R.drawable.ic_shield),
-        SERVER_MODE("সার্ভার অর্ডার অটো মোড", "অর্ডার সিঙ্ক ও অটো কল", R.drawable.ic_server),
-        BACKUP_SAFETY("ব্যাকআপ, সেফটি ও থিম", "থিম, অটো-পজ ও নিরাপদ JSON ব্যাকআপ", R.drawable.ic_backup),
-        AUTO_UPDATE("অটো আপডেট", "GitHub রিলিজ ও সংস্করণ যাচাই", R.drawable.ic_update),
-        LIVE_LOG("লাইভ লগ", "সিস্টেম ইভেন্ট ও ডায়াগনস্টিকস", R.drawable.ic_log)
+        GEMINI_KEYS("Gemini API পুল ও স্ক্রিপ্ট", "API key ও AI স্ক্রিপ্ট", R.drawable.ic_ai),
+        INCOMING_AI("ইনকামিং AI সেটিংস", "অটো-রিসিভ ও কণ্ঠ", R.drawable.ic_voice),
+        AI_LOGS("AI কল সারাংশ", "সারাংশ ও SMS", R.drawable.ic_log),
+        VIP_DNC("VIP ও ব্লক লিস্ট", "বাইপাস, ব্লক ও SMS", R.drawable.ic_shield),
+        SERVER_MODE("সার্ভার অর্ডার মোড", "অর্ডার অটো কল", R.drawable.ic_server),
+        BACKUP_SAFETY("ব্যাকআপ, সেফটি ও থিম", "থিম, সেফটি ও ব্যাকআপ", R.drawable.ic_backup),
+        AUTO_UPDATE("অটো আপডেট", "সংস্করণ যাচাই", R.drawable.ic_update),
+        LIVE_LOG("লাইভ লগ", "সিস্টেম ইভেন্ট", R.drawable.ic_log)
     }
 
     companion object {
@@ -201,12 +201,6 @@ class MainActivity : Activity() {
     // ------------------------------------------------ UI সাহায্য (UiKit wrappers)
 
     private fun dp(v: Int): Int = UiKit.dp(this, v)
-
-    private fun card(parent: LinearLayout, title: String? = null, subtitle: String? = null): LinearLayout {
-        val c = UiKit.card(this, parent)
-        if (title != null) UiKit.cardTitle(this, c, title, subtitle)
-        return c
-    }
 
     private fun cardVecIcon(
         parent: LinearLayout,
@@ -233,8 +227,6 @@ class MainActivity : Activity() {
         UiKit.cardHeader(this, c, icon, title, subtitle, badgeBg, badgeFg)
         return c
     }
-
-    private fun section(parent: LinearLayout, title: String) = UiKit.cardTitle(this, parent, title)
 
     private fun label(parent: LinearLayout, text: String, size: Float = 14f, color: Int = UiKit.TEXT_SECONDARY): TextView =
         UiKit.bodyText(this, parent, text, size, color)
@@ -560,7 +552,7 @@ class MainActivity : Activity() {
             setTextColor(Color.WHITE)
         })
         titleCol.addView(TextView(this).apply {
-            text = "বাংলা অটো কল · AI ও ভয়েস ক্লোন"
+            text = "বাংলা অটো কল ও AI"
             textSize = 11.5f
             setTextColor(Color.parseColor("#BBF7D0"))
         })
@@ -704,7 +696,7 @@ class MainActivity : Activity() {
 
         val statusCard = cardVecIcon(
             tabHome, R.drawable.ic_shield, "সিস্টেম অবস্থা",
-            "ডায়ালার, ভয়েস, অনুমতি ও API প্রস্তুতি",
+            null,
             UiKit.PRIMARY_SOFT, UiKit.BRAND
         )
         val pillRow = UiKit.flowRow(this, statusCard)
@@ -724,7 +716,7 @@ class MainActivity : Activity() {
         pillRow.addView(pillPerms)
         statusText = label(statusCard, "", 13f, UiKit.TEXT_MUTED)
         UiKit.divider(this, statusCard)
-        label(statusCard, "সিস্টেম রেডিনেস চেক (ফোন প্রস্তুত কি?):", 13f, UiKit.BRAND).apply {
+        label(statusCard, "রেডিনেস চেক:", 13f, UiKit.BRAND).apply {
             typeface = Typeface.DEFAULT_BOLD
         }
         diagBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -752,7 +744,7 @@ class MainActivity : Activity() {
         val chartCard = cardVecIcon(
             tabHome, R.drawable.ic_log,
             "গত ৭ দিনের কল ও উত্তর",
-            "প্রতিদিনের আউটগোয়িং কল, উত্তর ও ইনকামিং AI কল",
+            null,
             UiKit.TEAL_SOFT, UiKit.TEAL
         )
         val legendRow = UiKit.flowRow(this, chartCard)
@@ -791,13 +783,13 @@ class MainActivity : Activity() {
         val quickCard = cardIcon(
             tabHome, "📞",
             "দ্রুত টেস্ট কল",
-            "নিজের SIM থেকে একটি নম্বরে কল করে লাউডস্পিকারে ভয়েস টেস্ট করুন।",
+            null,
             UiKit.TEAL_SOFT, UiKit.TEAL
         )
         manualPhone = field(quickCard, "মোবাইল নম্বর (01XXXXXXXXX)")
         manualPhone.inputType = InputType.TYPE_CLASS_PHONE
         manualMessage = field(quickCard, "মেসেজ", Scripts.DEFAULT_MANUAL, multiline = true)
-        genderPicker(quickCard, "আউটগোয়িং কণ্ঠ (মেয়ে / ছেলে):", Prefs.OUTGOING_VOICE_GENDER)
+        genderPicker(quickCard, "কণ্ঠ বাছাই:", Prefs.OUTGOING_VOICE_GENDER)
         val qRow1 = UiKit.buttonRow(this, quickCard)
         btn(qRow1, "▶ প্রিভিউ শুনুন", UiKit.BtnStyle.TONAL, weight = 1f) {
             previewVoice(manualMessage.text.toString())
@@ -811,32 +803,21 @@ class MainActivity : Activity() {
             openSmsApp(manualPhone.text.toString().trim(), "")
         }
 
-        // Collapsible warnings banner
-        UiKit.collapsibleBanner(
-            this, tabHome,
-            "⚠ আগে পড়ুন — গুরুত্বপূর্ণ নির্দেশনা",
-            "• প্রতিটি কলে আপনার SIM-এর মিনিট/টাকা কাটবে। ৫০০ নম্বরে গড়ে ৪৫ সেকেন্ড করে প্রায় ৬ ঘণ্টা+ সময় লাগে।\n" +
-                "• Android কলের ভিতরে সরাসরি অডিও ঢোকাতে দেয় না — ফোন খোলা জায়গায়, স্পিকার উপরের দিকে রাখুন।\n" +
-                "• একসাথে অনেক কল করলে অপারেটর SIM সীমিত করতে পারে। সকাল ৯টা–রাত ৯টার মধ্যে কল করা ভালো।\n" +
-                "• ডিফল্ট ডায়ালার করলে Samsung Phone-এর কিছু সুবিধা বন্ধ থাকবে (পরে ফেরানো যায়)।\n" +
-                "• Samsung ব্যাটারি সেটিংসে এই অ্যাপকে 'Sleeping apps' থেকে বাদ দিন এবং চার্জারে রাখুন।"
-        )
-
         // Setup checklist card
         val setupCard = cardIcon(
             tabHome, "⚙",
             "সেটআপ ও অনুমতি",
-            "সঠিক উত্তর-ধরা (STATE_ACTIVE) ও ব্যাকগ্রাউন্ড কিউ চালু রাখার জন্য নিচের সেটিংসগুলো দিন।",
+            null,
             UiKit.INFO_BG, UiKit.INFO_TEXT
         )
-        btn(setupCard, "ডিফল্ট ডায়ালার করুন (সুপারিশ)", UiKit.BtnStyle.PRIMARY) { requestDialerRole() }
+        btn(setupCard, "ডিফল্ট ডায়ালার করুন", UiKit.BtnStyle.PRIMARY) { requestDialerRole() }
         val sRow1 = UiKit.buttonRow(this, setupCard)
         btn(sRow1, "মূল অনুমতি দিন", UiKit.BtnStyle.TONAL, weight = 1f) { requestCorePermissions() }
-        btn(sRow1, "ব্যাটারি ছাড় (Samsung)", UiKit.BtnStyle.OUTLINE, weight = 1f) { requestBatteryExemption() }
+        btn(sRow1, "ব্যাটারি ছাড়", UiKit.BtnStyle.OUTLINE, weight = 1f) { requestBatteryExemption() }
         val sRow2 = UiKit.buttonRow(this, setupCard)
         btn(sRow2, "Exact Alarm অনুমতি", UiKit.BtnStyle.OUTLINE, weight = 1f) { requestExactAlarm() }
         btn(sRow2, "পুরো স্ক্রিন কল UI", UiKit.BtnStyle.OUTLINE, weight = 1f) { requestFullScreenIntent() }
-        label(setupCard, "কোন SIM দিয়ে কল যাবে (ডুয়াল SIM):", 13f, UiKit.TEXT_MUTED)
+        label(setupCard, "কোন SIM দিয়ে কল যাবে:", 13f, UiKit.TEXT_MUTED)
         simSpinner = spinner(setupCard, listOf("অটো (সিস্টেম বাছবে)"), 0) { pos ->
             if (pos == 0) {
                 Prefs.putString(this, Prefs.SIM_ID, "")
@@ -852,8 +833,8 @@ class MainActivity : Activity() {
         // ============================================================ TAB 2: ভয়েস
         val voiceModeCard = cardVecIcon(
             tabVoice, R.drawable.ic_voice,
-            "ভয়েস মোড বাছাই",
-            "সব কলের জন্য কোন ধরনের ভয়েস বাজবে তা এখান থেকে নির্ধারণ করুন।",
+            "ভয়েস মোড",
+            null,
             UiKit.PRIMARY_SOFT, UiKit.BRAND
         )
         val sourceGroup = RadioGroup(this)
@@ -884,8 +865,8 @@ class MainActivity : Activity() {
         }
         voiceModeCard.addView(sourceGroup)
         UiKit.divider(this, voiceModeCard)
-        genderPicker(voiceModeCard, "আউটগোয়িং ও বাল্ক কল কণ্ঠ (মেয়ে / ছেলে):", Prefs.OUTGOING_VOICE_GENDER)
-        label(voiceModeCard, "হাইব্রিড শুরুর লাইভ TTS সম্ভাষণ ({greeting} ও {name}):", 13f, UiKit.TEXT_MUTED)
+        genderPicker(voiceModeCard, "আউটগোয়িং কণ্ঠ:", Prefs.OUTGOING_VOICE_GENDER)
+        label(voiceModeCard, "হাইব্রিড শুরুর সম্ভাষণ ({greeting} ও {name}):", 13f, UiKit.TEXT_MUTED)
         hybridGreetingField = field(voiceModeCard, "{greeting} {name}।",
             Prefs.getString(this, Prefs.HYBRID_GREETING, "{greeting} {name}।"))
         btn(voiceModeCard, "হাইব্রিড সম্ভাষণ সেভ", UiKit.BtnStyle.TONAL) {
@@ -897,15 +878,15 @@ class MainActivity : Activity() {
             Prefs.getInt(this, Prefs.REPEAT, 2) - 1) { pos ->
             Prefs.putInt(this, Prefs.REPEAT, pos + 1)
         }
-        check(voiceModeCard, "ভলিউম বুস্ট (রেকর্ডিং/AI ভয়েস +7dB জোরে)", Prefs.BOOST, false)
+        check(voiceModeCard, "ভলিউম বুস্ট (+7dB)", Prefs.BOOST, false)
 
         val recCard = cardIcon(
             tabVoice, "🎙",
-            "নিজের ভয়েস রেকর্ড ও লাইব্রেরি",
-            "মাইক অনুমতি শুধু নিজের গলা রেকর্ড করতে লাগে; কলের কথা রেকর্ড হয় না।",
+            "ভয়েস রেকর্ড ও লাইব্রেরি",
+            null,
             UiKit.TEAL_SOFT, UiKit.TEAL
         )
-        recordNameField = field(recCard, "রেকর্ডিংয়ের নাম (যেমন: অর্ডার কনফার্ম)")
+        recordNameField = field(recCard, "রেকর্ডিংয়ের নাম")
         val recRow = UiKit.buttonRow(this, recCard)
         recordBtn = btn(recRow, "🎙 রেকর্ড শুরু", UiKit.BtnStyle.PRIMARY, weight = 1f) { toggleRecording() }
         btn(recRow, "📁 অডিও ইমপোর্ট", UiKit.BtnStyle.OUTLINE, weight = 1f) {
@@ -921,13 +902,13 @@ class MainActivity : Activity() {
 
         val studioCard = cardIcon(
             tabVoice, "✨",
-            "লাইভ বাংলা TTS ও AI ভয়েস স্টুডিও",
-            "মেয়ে ও ছেলে ২ ধরনের কণ্ঠই এখানে প্রিভিউ ও WAV হিসেবে সেভ করা যায়।",
+            "TTS ও AI ভয়েস স্টুডিও",
+            null,
             UiKit.INFO_BG, UiKit.INFO_TEXT
         )
         studioText = field(studioCard, "বাংলা/English লেখা", Scripts.DEFAULT_MANUAL, multiline = true)
-        genderPicker(studioCard, "স্টুডিও কণ্ঠের ধরন (মেয়ে / ছেলে):", Prefs.OUTGOING_VOICE_GENDER)
-        label(studioCard, "TTS ভয়েস (ডিফল্টে অটো মেয়ে/ছেলে বাছাই):", 13f, UiKit.TEXT_MUTED)
+        genderPicker(studioCard, "কণ্ঠের ধরন:", Prefs.OUTGOING_VOICE_GENDER)
+        label(studioCard, "TTS ভয়েস:", 13f, UiKit.TEXT_MUTED)
         voiceSpinner = spinner(studioCard, listOf("ডিফল্ট বাংলা ভয়েস"), 0) { pos ->
             val voices = VoicePlayer.listVoices()
             if (pos == 0) Prefs.putString(this, Prefs.TTS_VOICE, "")
@@ -968,9 +949,9 @@ class MainActivity : Activity() {
             })
         })
         UiKit.divider(this, studioCard)
-        check(studioCard, "স্বয়ংক্রিয় উচ্চারণ (COD, Tk/৳, kg, bKash বাংলায়)",
+        check(studioCard, "স্বয়ংক্রিয় বাংলা উচ্চারণ",
             Prefs.TTS_NATURAL_NORMALIZE, true)
-        check(studioCard, "বাক্যের মাঝে স্বাভাবিক বিরতি (দাঁড়ি/প্রশ্ন/বিস্ময়ে)",
+        check(studioCard, "বাক্যের মাঝে স্বাভাবিক বিরতি",
             Prefs.TTS_SENTENCE_PAUSE, true)
         label(studioCard, "বিরতির সময়:", 13f, UiKit.TEXT_MUTED)
         val pauseOptions = listOf(250, 350, 500)
@@ -997,20 +978,11 @@ class MainActivity : Activity() {
         val cloneCard = cardIcon(
             tabVoice, "🧬",
             "কাস্টম ভয়েস ক্লোন (ElevenLabs)",
-            "নিজের পরিষ্কার রেকর্ডিং ক্লোন করুন অথবা Voice ID দিয়ে প্রায় হুবহু কণ্ঠে বাংলা অডিও বানান। Key Android Keystore-এ এনক্রিপ্টেড থাকে।",
+            null,
             UiKit.CLONE_SOFT, UiKit.CLONE_TEXT
         )
-        cloneCard.addView(UiKit.pill(
-            this, "ℹ শুধু নিজের অথবা স্পষ্ট অনুমতিপ্রাপ্ত কণ্ঠই ক্লোন করুন",
-            bgColor = UiKit.CLONE_SOFT, textColor = UiKit.CLONE_TEXT
-        ).apply {
-            textSize = 11f
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, 0, 0, dp(6)) }
-        })
         elevenKeyStatus = label(cloneCard, "", 12f, UiKit.CLONE_TEXT)
-        elevenKeyField = field(cloneCard, "ElevenLabs API key (xi-api-key)", password = true)
+        elevenKeyField = field(cloneCard, "ElevenLabs API key", password = true)
         val elKeyRow = UiKit.buttonRow(this, cloneCard)
         btn(elKeyRow, "key সেভ", UiKit.BtnStyle.PRIMARY, weight = 1f) {
             val k = elevenKeyField.text.toString().trim()
@@ -1018,7 +990,7 @@ class MainActivity : Activity() {
             SecureStore.saveElevenKey(this, k)
             elevenKeyField.setText("")
             refreshElevenStatus()
-            toast("ElevenLabs API key সেভ হয়েছে (এনক্রিপ্টেড)")
+            toast("ElevenLabs API key সেভ হয়েছে")
             AppLog.add(this, "ElevenLabs API key সেভ করা হয়েছে")
         }
         btn(elKeyRow, "key মুছুন", UiKit.BtnStyle.DANGER_SOFT, weight = 1f) {
@@ -1028,13 +1000,13 @@ class MainActivity : Activity() {
             toast("ElevenLabs API key মুছে ফেলা হয়েছে")
         }
         UiKit.divider(this, cloneCard)
-        btn(cloneCard, "↻ ভয়েস তালিকা আনুন (ক্লোন + প্রিমড)", UiKit.BtnStyle.TONAL) {
+        btn(cloneCard, "↻ ভয়েস তালিকা আনুন", UiKit.BtnStyle.TONAL) {
             fetchElevenVoices()
         }
         val savedVoiceName = Prefs.getString(this, Prefs.ELEVEN_VOICE_NAME, "")
         val initialSpinnerItems = if (savedVoiceName.isNotBlank()) {
             listOf("বর্তমান: $savedVoiceName")
-        } else listOf("আগে ভয়েস তালিকা আনুন অথবা নিচে Voice ID দিন")
+        } else listOf("ভয়েস বাছুন বা নিচে ID দিন")
         elevenVoiceSpinner = spinner(cloneCard, initialSpinnerItems, 0) { pos ->
             if (!elevenSpinnerReady || pos <= 0) return@spinner
             val v = elevenVoices.getOrNull(pos - 1) ?: return@spinner
@@ -1044,7 +1016,7 @@ class MainActivity : Activity() {
             refreshElevenStatus()
             toast("বাছা ভয়েস: ${v.name}")
         }
-        label(cloneCard, "Voice ID (সরাসরি পেস্ট করা যায়):", 13f, UiKit.TEXT_MUTED)
+        label(cloneCard, "Voice ID:", 13f, UiKit.TEXT_MUTED)
         val elIdRow = UiKit.buttonRow(this, cloneCard)
         elevenVoiceIdField = field(
             elIdRow, "Voice ID",
@@ -1104,7 +1076,7 @@ class MainActivity : Activity() {
         }
 
         // ============================================================ TAB 3: কিউ
-        val qControlCard = cardVecIcon(tabQueue, R.drawable.ic_queue, "Bulk কিউ কন্ট্রোল ও প্রগ্রেস", null, UiKit.PRIMARY_SOFT, UiKit.BRAND)
+        val qControlCard = cardVecIcon(tabQueue, R.drawable.ic_queue, "কিউ কন্ট্রোল", null, UiKit.PRIMARY_SOFT, UiKit.BRAND)
         bulkProgressBar = UiKit.progressBar(this, qControlCard)
         progressText = label(qControlCard, "", 13f, UiKit.TEXT_PRIMARY)
         dailyStatsText = label(qControlCard, "", 13f, UiKit.BRAND)
@@ -1112,12 +1084,10 @@ class MainActivity : Activity() {
             if (!ensureCallPermissions()) return@btn
             if (!CallEngine.isDefaultDialer(this)) {
                 AlertDialog.Builder(this)
-                    .setTitle("সঠিক mark-এর জন্য ডিফল্ট ডায়ালার লাগবে")
-                    .setMessage("ডিফল্ট ডায়ালার না হলে কে উত্তর ধরলো, কে ব্যস্ত, কে কেটে দিলো — " +
-                        "সঠিকভাবে বোঝা যাবে না। টাইমার মোডে সব ফলাফল 'জানা যায়নি' mark হবে।\n\n" +
-                        "সঠিক হিসাব চাইলে আগে ডিফল্ট ডায়ালার করুন।")
+                    .setTitle("ডিফল্ট ডায়ালার প্রয়োজন")
+                    .setMessage("ডিফল্ট ডায়ালার না হলে কল ধরা বা কাটা ঠিকমতো বোঝা যাবে না। টাইমার মোডে চালাতে চান?")
                     .setPositiveButton("ডিফল্ট ডায়ালার করুন") { _, _ -> requestDialerRole() }
-                    .setNegativeButton("তবু টাইমার মোডে শুরু") { _, _ ->
+                    .setNegativeButton("টাইমার মোডে শুরু") { _, _ ->
                         AutoCallService.start(this, serverMode = false)
                         refreshProgress()
                     }
@@ -1140,8 +1110,8 @@ class MainActivity : Activity() {
 
         val importCard = cardIcon(
             tabQueue, "+",
-            "নম্বর যোগ করুন (৫০০–১০০০+)",
-            "শুধু বাংলাদেশি মোবাইল (01[3-9]…) গ্রহণ করা হয়। ডুপ্লিকেট ও ব্লক লিস্টের নম্বর বাদ যাবে।",
+            "নম্বর যোগ করুন",
+            "শুধু 01[3-9]… মোবাইল নম্বর যোগ হবে",
             UiKit.TEAL_SOFT, UiKit.TEAL
         )
         pasteField = field(importCard, "প্রতি লাইনে একটি নম্বর, অথবা CSV: নাম,নম্বর", multiline = true)
@@ -1163,8 +1133,8 @@ class MainActivity : Activity() {
 
         val tplCard = cardIcon(
             tabQueue, "✎",
-            "স্ক্রিপ্ট টেমপ্লেট লাইব্রেরি",
-            "{greeting} সময় অনুযায়ী সম্ভাষণ ও {name} গ্রাহকের নাম বসাবে।",
+            "স্ক্রিপ্ট টেমপ্লেট",
+            "{greeting} ও {name} ব্যবহার করতে পারেন",
             UiKit.INFO_BG, UiKit.INFO_TEXT
         )
         templateSpinner = spinner(tplCard, listOf("টেমপ্লেট বাছুন"), 0) { pos ->
@@ -1190,7 +1160,7 @@ class MainActivity : Activity() {
         val profileCard = cardIcon(
             tabQueue, "❖",
             "ক্যাম্পেইন প্রোফাইল",
-            "ভিন্ন ব্যবসার জন্য স্ক্রিপ্ট, ডিলে, রিপিট ও AI নির্দেশনা এক ট্যাপে বদলান।",
+            null,
             UiKit.CLONE_SOFT, UiKit.CLONE_TEXT
         )
         profileSpinner = spinner(profileCard, listOf("প্রোফাইল বাছুন"), 0) { pos ->
@@ -1209,7 +1179,7 @@ class MainActivity : Activity() {
             Prefs.putInt(this, Prefs.DELAY_SEC, delayOptions[pos])
             refreshProgress()
         }
-        check(paceCard, "র‍্যান্ডম বিরতি (SIM ব্লক ঝুঁকি কমাতে)", Prefs.RANDOM_DELAY_ENABLED, false)
+        check(paceCard, "র‍্যান্ডম বিরতি", Prefs.RANDOM_DELAY_ENABLED, false)
         val randRow = UiKit.buttonRow(this, paceCard)
         val minDelayField = field(randRow, "সর্বনিম্ন (সে.)",
             Prefs.getInt(this, Prefs.RANDOM_DELAY_MIN, 15).toString(), weight = 1f)
@@ -1231,7 +1201,7 @@ class MainActivity : Activity() {
             refreshProgress()
         }
         UiKit.divider(this, paceCard)
-        check(paceCard, "উত্তর না পেলে ফলো-আপ কল (১–২ ঘণ্টা পর)", Prefs.FOLLOWUP_ENABLED, true) {
+        check(paceCard, "উত্তর না পেলে ফলো-আপ কল", Prefs.FOLLOWUP_ENABLED, true) {
             FollowUpScheduler.scheduleNext(this)
         }
         val followDelayField = field(paceCard, "কাস্টম ফলো-আপ মিনিট",
@@ -1260,7 +1230,7 @@ class MainActivity : Activity() {
             FollowUpScheduler.scheduleNext(this)
         }
         check(paceCard, "কলিং-আওয়ার গার্ড (সকাল ৯টা–রাত ৯টা)", Prefs.CALLING_HOURS_GUARD, false)
-        check(paceCard, "Wake lock (লম্বা কিউতে ফোন জাগিয়ে রাখা)", Prefs.WAKE_LOCK, false)
+        check(paceCard, "কিউ চলাকালে ফোন জাগিয়ে রাখা", Prefs.WAKE_LOCK, false)
         btn(paceCard, "সব ফলো-আপ বাতিল করুন", UiKit.BtnStyle.DANGER_SOFT) {
             if (queueEditBlocked()) return@btn
             confirm("সব নির্ধারিত ফলো-আপ বাতিল হবে। নিশ্চিত?") {
@@ -1273,7 +1243,7 @@ class MainActivity : Activity() {
             }
         }
 
-        val listCard = cardVecIcon(tabQueue, R.drawable.ic_queue, "কিউ তালিকা, সার্চ ও রিপোর্ট", "ফিল্টার বা সার্চ করে সরাসরি কল, SMS বা ব্লক করুন।", UiKit.PRIMARY_SOFT, UiKit.BRAND)
+        val listCard = cardVecIcon(tabQueue, R.drawable.ic_queue, "কিউ তালিকা ও রিপোর্ট", null, UiKit.PRIMARY_SOFT, UiKit.BRAND)
         UiKit.searchBox(this, listCard, "নাম বা নম্বর খুঁজুন…") { q ->
             queueSearchQuery = q.trim()
             refreshProgress()
@@ -1350,7 +1320,7 @@ class MainActivity : Activity() {
         val dialCard = cardVecIcon(
             tabDial, R.drawable.ic_dial,
             "ডায়ালপ্যাড",
-            "999/112 জরুরি, শর্টকোড, ল্যান্ডলাইন ও মোবাইল — যেকোনো নম্বরে কল যাবে।",
+            null,
             UiKit.TEAL_SOFT, UiKit.TEAL
         )
         val displayRow = LinearLayout(this).apply {
@@ -1446,15 +1416,15 @@ class MainActivity : Activity() {
         val serverCard = cardVecIcon(
             subContents.getValue(SubPage.SERVER_MODE), R.drawable.ic_server,
             "সার্ভার অর্ডার অটো মোড",
-            "pending/no_response অর্ডার এনে কল করে। অটো-কনফার্ম হয় না — শুধু ম্যানুয়াল বাটনে কনফার্ম।",
+            null,
             UiKit.INFO_BG, UiKit.INFO_TEXT
         )
         serverUrlField = field(serverCard, "সার্ভার URL",
             Prefs.getString(this, Prefs.SERVER_URL, ServerClient.DEFAULT_BASE))
         apiKeyField = field(serverCard,
             if (SecureStore.hasApiKey(this)) "API key সেভ আছে (বদলাতে নতুনটা লিখুন)"
-            else "API key (x-api-key)", password = true)
-        btn(serverCard, "API key সেভ (এনক্রিপ্টেড)", UiKit.BtnStyle.TONAL) {
+            else "API key", password = true)
+        btn(serverCard, "API key সেভ", UiKit.BtnStyle.TONAL) {
             ServerClient.validateBase(serverUrlField.text.toString().trim())?.let {
                 toast(it); return@btn
             }
@@ -1464,7 +1434,7 @@ class MainActivity : Activity() {
             Prefs.putString(this, Prefs.SERVER_URL, serverUrlField.text.toString().trim())
             apiKeyField.setText("")
             toast("API key সেভ হয়েছে")
-            AppLog.add(this, "API key সেভ করা হয়েছে (এনক্রিপ্টেড)")
+            AppLog.add(this, "API key সেভ করা হয়েছে")
         }
         val srvRow = UiKit.buttonRow(this, serverCard)
         btn(srvRow, "▶ অটো শুরু", UiKit.BtnStyle.PRIMARY, weight = 1f) {
@@ -1480,13 +1450,13 @@ class MainActivity : Activity() {
 
         val geminiCard = cardVecIcon(
             subContents.getValue(SubPage.GEMINI_KEYS), R.drawable.ic_ai,
-            "Gemini AI ও বাল্ক API Key পুল",
-            "একাধিক API key দিন — কোনোটিতে কোটা শেষ/429 হলে স্বয়ংক্রিয়ভাবে পরের key ও flash মডেলে চলে যাবে। সব key Keystore-এ এনক্রিপ্টেড থাকে।",
+            "Gemini AI ও API Key পুল",
+            "একাধিক key দিলে একটি শেষ হলে পরেরটি কাজ করবে",
             UiKit.TEAL_SOFT, UiKit.TEAL
         )
         geminiKeyField = field(
             geminiCard,
-            "এক বা একাধিক Gemini API key দিন\n(প্রতি লাইনে/কমায় ১টি; নামসহ: শপ১:AIza...)",
+            "প্রতি লাইনে বা কমায় Gemini API key দিন",
             multiline = true
         )
         geminiKeyField.minLines = 3
@@ -1526,7 +1496,7 @@ class MainActivity : Activity() {
         geminiTtsModelSpinner = spinner(geminiCard, geminiTtsModels, 0) { pos ->
             geminiTtsModels.getOrNull(pos)?.let { Prefs.putString(this, Prefs.GEMINI_TTS_MODEL, it) }
         }
-        label(geminiCard, "Gemini TTS ভয়েস (মেয়ে ও ছেলে কণ্ঠ):", 13f, UiKit.TEXT_MUTED)
+        label(geminiCard, "Gemini TTS ভয়েস:", 13f, UiKit.TEXT_MUTED)
         val geminiVoiceLabels = GeminiClient.TTS_VOICES.map { GeminiVoiceCatalog.displayLabel(it) }
         geminiVoiceSpinner = spinner(geminiCard, geminiVoiceLabels,
             GeminiClient.TTS_VOICES.indexOf(
@@ -1542,7 +1512,7 @@ class MainActivity : Activity() {
                 updateActiveVoiceBadge()
             }
         }
-        genderPicker(geminiCard, "দ্রুত কণ্ঠ বাছাই (মেয়ে / ছেলে):", Prefs.INCOMING_VOICE_GENDER) { g ->
+        genderPicker(geminiCard, "দ্রুত কণ্ঠ বাছাই:", Prefs.INCOMING_VOICE_GENDER) { g ->
             syncGeminiVoiceToGender(g)
         }
         geminiTopicField = field(geminiCard, "স্ক্রিপ্টের বিষয় (যেমন: ঈদের অফার)")
@@ -1553,8 +1523,8 @@ class MainActivity : Activity() {
 
         val aiIncomingCard = cardVecIcon(
             subContents.getValue(SubPage.INCOMING_AI), R.drawable.ic_voice,
-            "ইনকামিং কল AI অ্যাসিস্ট্যান্ট (Gemini)",
-            "কেউ কল করলে Gemini নিজে বাংলায় কথা বলবে ও সারাংশ রাখবে। (স্পিকার→মাইক ব্রিজ; ডিফল্ট ডায়ালার ও মাইক অনুমতি লাগবে।)",
+            "ইনকামিং কল AI অ্যাসিস্ট্যান্ট",
+            null,
             UiKit.CLONE_SOFT, UiKit.CLONE_TEXT
         )
         check(aiIncomingCard, "ইনকামিং কলে Gemini অ্যাসিস্ট্যান্ট চালু", Prefs.AI_INCOMING_ENABLED, false) { on ->
@@ -1567,9 +1537,9 @@ class MainActivity : Activity() {
                 }
             }
         }
-        check(aiIncomingCard, "অটো-রিসিভ (অপেক্ষার পর AI নিজেই কল ধরবে)", Prefs.AI_AUTO_ANSWER, false)
+        check(aiIncomingCard, "অটো-রিসিভ (AI নিজেই কল ধরবে)", Prefs.AI_AUTO_ANSWER, false)
         check(aiIncomingCard, "স্বয়ংক্রিয়ভাবে স্পিকার চালু রাখুন", Prefs.AI_AUTO_SPEAKER, true)
-        check(aiIncomingCard, "শুধু নির্ধারিত সময়ে অটো-রিসিভ (Schedule)", Prefs.AI_SCHEDULE_ENABLED, false)
+        check(aiIncomingCard, "নির্ধারিত সময়ে অটো-রিসিভ", Prefs.AI_SCHEDULE_ENABLED, false)
         val aiSchedRow = UiKit.buttonRow(this, aiIncomingCard)
         aiSchedStartField = field(
             aiSchedRow, "শুরু ঘণ্টা (0–23)",
@@ -1579,7 +1549,6 @@ class MainActivity : Activity() {
             aiSchedRow, "শেষ ঘণ্টা (0–23)",
             Prefs.getInt(this, Prefs.AI_SCHEDULE_END_HOUR, 9).toString(), weight = 1f
         ).apply { inputType = InputType.TYPE_CLASS_NUMBER }
-        label(aiIncomingCard, "উদাহরণ: ২১ থেকে ৯ দিলে শুধু রাত ৯টা–সকাল ৯টা AI কল ধরবে।", 12f, UiKit.TEXT_MUTED)
 
         val aiNumRow = UiKit.buttonRow(this, aiIncomingCard)
         aiDelayField = field(
@@ -1596,14 +1565,14 @@ class MainActivity : Activity() {
         ).apply { inputType = InputType.TYPE_CLASS_NUMBER }
 
         val initGap = Prefs.getInt(this, Prefs.AI_ECHO_GAP_MS, 450).coerceIn(250, 1000)
-        aiEchoLabel = label(aiIncomingCard, "স্পিকার→মাইক ইকো বিরতি: ${initGap}ms", 13f, UiKit.TEXT_MUTED)
+        aiEchoLabel = label(aiIncomingCard, "ইকো বিরতি: ${initGap}ms", 13f, UiKit.TEXT_MUTED)
         aiIncomingCard.addView(SeekBar(this).apply {
             max = 750 // 250..1000
             progress = initGap - 250
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
                     val ms = 250 + p
-                    aiEchoLabel.text = "স্পিকার→মাইক ইকো বিরতি: ${ms}ms"
+                    aiEchoLabel.text = "ইকো বিরতি: ${ms}ms"
                     if (fromUser) Prefs.putInt(this@MainActivity, Prefs.AI_ECHO_GAP_MS, ms)
                 }
                 override fun onStartTrackingTouch(s: SeekBar?) {}
@@ -1612,9 +1581,9 @@ class MainActivity : Activity() {
         })
 
         val aiVoiceModes = listOf(
-            "দ্রুত ফোনের বাংলা TTS (প্রস্তাবিত)",
-            "Gemini AI ভয়েস (ফলাফল ধীর হতে পারে)",
-            "ElevenLabs ক্লোন ভয়েস (ফলাফল ধীর হতে পারে)"
+            "ফোনের বাংলা TTS (দ্রুত)",
+            "Gemini AI ভয়েস",
+            "ElevenLabs ক্লোন ভয়েস"
         )
         label(aiIncomingCard, "AI উত্তর দেওয়ার কণ্ঠ:", 13f, UiKit.TEXT_MUTED)
         val savedAiVoiceMode = Prefs.getString(this, Prefs.AI_VOICE_MODE, "DEVICE_TTS")
@@ -1636,7 +1605,7 @@ class MainActivity : Activity() {
                 toast("ElevenLabs কণ্ঠ চালু করতে 'ভয়েস' ট্যাবে API key ও Voice ID সেভ করুন")
             }
         }
-        genderPicker(aiIncomingCard, "ইনকামিং AI কণ্ঠ (মেয়ে / ছেলে):", Prefs.INCOMING_VOICE_GENDER) { g ->
+        genderPicker(aiIncomingCard, "ইনকামিং AI কণ্ঠ:", Prefs.INCOMING_VOICE_GENDER) { g ->
             syncGeminiVoiceToGender(g)
         }
         btn(aiIncomingCard, "▶ ইনকামিং AI কণ্ঠ প্রিভিউ শুনুন", UiKit.BtnStyle.TONAL) {
@@ -1708,8 +1677,8 @@ class MainActivity : Activity() {
         // Dedicated Sub-page: AI_LOGS (with Search + Filter Chips)
         val aiLogsCard = cardVecIcon(
             subContents.getValue(SubPage.AI_LOGS), R.drawable.ic_log,
-            "ইনকামিং AI কল সারাংশ ও সার্চ",
-            "সারাংশে ট্যাপ করলে পুরো কথোপকথন দেখা যাবে।",
+            "AI কল সারাংশ",
+            null,
             UiKit.CLONE_SOFT, UiKit.CLONE_TEXT
         )
         UiKit.searchBox(this, aiLogsCard, "কলার, নম্বর বা বিষয় খুঁজুন…") { q ->
@@ -1748,8 +1717,8 @@ class MainActivity : Activity() {
         // Dedicated Sub-page: VIP_DNC
         val vipCard = cardVecIcon(
             subContents.getValue(SubPage.VIP_DNC), R.drawable.ic_shield,
-            "VIP / জরুরি বাইপাস নম্বর",
-            "এই নম্বরগুলো থেকে কল এলে AI ধরবে না — সরাসরি আপনার ফোনে রিং হবে।",
+            "VIP / জরুরি বাইপাস",
+            "এই নম্বরে AI ধরবে না — সরাসরি রিং হবে",
             UiKit.PRIMARY_SOFT, UiKit.BRAND
         )
         vipPasteField = field(vipCard, "VIP নম্বর (লাইন/কমা)")
@@ -1768,8 +1737,8 @@ class MainActivity : Activity() {
 
         val dncCard = cardVecIcon(
             subContents.getValue(SubPage.VIP_DNC), R.drawable.ic_shield,
-            "Do Not Call (ব্লক লিস্ট) ও SMS",
-            "ব্লক লিস্টের নম্বরে Bulk কিউ বা সার্ভার অটো কল যাবে না।",
+            "ব্লক লিস্ট (DNC) ও SMS",
+            "ব্লক লিস্টের নম্বরে অটো কল যাবে না",
             UiKit.DANGER_SOFT, UiKit.DANGER_TEXT
         )
         dncPasteField = field(dncCard, "ব্লক করার নম্বর (লাইন/কমা)")
@@ -1786,7 +1755,7 @@ class MainActivity : Activity() {
         btn(dncRow, "দেখুন / মুছুন", UiKit.BtnStyle.OUTLINE, weight = 1f) { manageDncDialog() }
         dncStatusText = label(dncCard, "", 13f, UiKit.TEXT_MUTED)
         UiKit.divider(this, dncCard)
-        label(dncCard, "এক-ট্যাপ বাংলা SMS ফলো-আপ টেমপ্লেট:", 13f, UiKit.TEXT_MUTED)
+        label(dncCard, "SMS ফলো-আপ টেমপ্লেট:", 13f, UiKit.TEXT_MUTED)
         smsTemplateField = field(dncCard, "SMS লেখা",
             Prefs.getString(this, Prefs.SMS_TEMPLATE,
                 "আসসালামু আলাইকুম {name}। মুনসি স্টোর থেকে আপনার অর্ডার সম্পর্কে কল করেছিলাম। অনুগ্রহ করে সুবিধামতো এই নম্বরে কল করুন। ধন্যবাদ।"),
@@ -1801,8 +1770,8 @@ class MainActivity : Activity() {
         val themeCard = cardVecIcon(
             safetyBody,
             if (dark) R.drawable.ic_sun else R.drawable.ic_theme,
-            "থিম ও প্রদর্শন (Executive UI)",
-            "চোখের আরামের জন্য ডার্ক অথবা লাইট মোড বাছাই করুন।",
+            "থিম ও প্রদর্শন",
+            null,
             UiKit.PRIMARY_SOFT, UiKit.BRAND
         )
         btn(
@@ -1813,13 +1782,13 @@ class MainActivity : Activity() {
 
         val guardCard = cardVecIcon(
             safetyBody, R.drawable.ic_shield,
-            "অটো-পজ সেফটি গার্ড",
-            "SIM ব্যালেন্স শেষ বা নেটওয়ার্ক সমস্যায় টানা কল ব্যর্থ হলে কিউ স্বয়ংক্রিয়ভাবে বিরতিতে যাবে ও নোটিফিকেশন দেবে।",
+            "অটো-পজ ও কল মোড",
+            null,
             UiKit.WARN_BG, UiKit.WARN_TEXT
         )
         label(guardCard, "টানা কয়টি ব্যর্থ হলে অটো-বিরতি:", 13f, UiKit.TEXT_MUTED)
         val autoPauseOptions = listOf(0, 3, 5, 10)
-        val autoPauseLabels = listOf("বন্ধ (অটো-বিরতি নয়)", "৩টি টানা ব্যর্থ", "৫টি টানা ব্যর্থ (প্রস্তাবিত)", "১০টি টানা ব্যর্থ")
+        val autoPauseLabels = listOf("বন্ধ", "৩টি ব্যর্থ", "৫টি ব্যর্থ (প্রস্তাবিত)", "১০টি ব্যর্থ")
         val savedLimit = Prefs.getInt(this, Prefs.AUTO_PAUSE_FAIL_LIMIT, 5)
         val savedPauseIdx = autoPauseOptions.indexOf(savedLimit).takeIf { it >= 0 } ?: 2
         spinner(guardCard, autoPauseLabels, savedPauseIdx) { pos ->
@@ -1828,42 +1797,33 @@ class MainActivity : Activity() {
         UiKit.divider(this, guardCard)
         check(
             guardCard,
-            "ব্যাকগ্রাউন্ড কল মোড (আনলক অবস্থায় স্ক্রিন দখল করবে না)",
+            "ব্যাকগ্রাউন্ড কল মোড",
             Prefs.BACKGROUND_CALL_MODE,
             false
         )
         label(
             guardCard,
-            "চালু থাকলে আপনি অন্য অ্যাপ ব্যবহার করার সময় সাধারণ কল পুরো স্ক্রিনে পপ-আপ না করে নোটিফিকেশন বারেই ধরুন/কাটুন বাটনসহ থাকবে। লক অবস্থায়, VIP বা জরুরি কল (999/112) সবসময় পুরো স্ক্রিনে দেখাবে।",
+            "আনলক অবস্থায় সাধারণ কল পপ-আপ না হয়ে নোটিফিকেশনে থাকবে।",
             12f, UiKit.TEXT_MUTED
         )
         check(
             guardCard,
-            "স্ক্রিন বন্ধ রেখেই অটো আউটগোয়িং কল (আলো জ্বলবে না)",
+            "স্ক্রিন বন্ধ রেখেই অটো আউটগোয়িং কল",
             Prefs.SCREEN_OFF_AUTO_CALL,
             false
         )
         label(
             guardCard,
-            "বাল্ক কিউ বা সার্ভার অটো কলের সময় স্ক্রিন বন্ধ থাকলেও অ্যাপ কল স্ক্রিন খুলবে না বা আলো জ্বালাবে না; শুধু CPU জাগিয়ে রেখে (PARTIAL_WAKE_LOCK) ব্যাকগ্রাউন্ডে ভয়েস শোনাবে। (ডিফল্ট ডায়ালার ও ব্যাটারি ছাড় চালু থাকা দরকার।)",
+            "স্ক্রিন না জ্বালিয়েই ব্যাকগ্রাউন্ডে কল ও ভয়েস চলবে।",
             12f, UiKit.TEXT_MUTED
         )
 
         val backupCard = cardVecIcon(
             safetyBody, R.drawable.ic_backup,
-            "নিরাপদ JSON ব্যাকআপ ও রিস্টোর",
-            "টেমপ্লেট, ক্যাম্পেইন প্রোফাইল, VIP ও DNC লিস্ট ব্যাকআপ রাখুন। নিরাপত্তার জন্য কোনো API Key ব্যাকআপে রাখা হয় না।",
+            "ব্যাকআপ ও রিস্টোর",
+            "টেমপ্লেট, প্রোফাইল, VIP ও ব্লক লিস্ট (API key ছাড়া)",
             UiKit.INFO_BG, UiKit.INFO_TEXT
         )
-        backupCard.addView(UiKit.pill(
-            this, "API key সমূহ এনক্রিপ্টেড থাকে ও ব্যাকআপে যায় না",
-            bgColor = UiKit.PRIMARY_SOFT, textColor = UiKit.PRIMARY_SOFT_TEXT
-        ).apply {
-            textSize = 11f
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, 0, 0, dp(8)) }
-        })
         val bkpRow = UiKit.buttonRow(this, backupCard)
         btn(bkpRow, "ব্যাকআপ সেভ (JSON)", UiKit.BtnStyle.PRIMARY, weight = 1f) {
             val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
@@ -2297,13 +2257,13 @@ class MainActivity : Activity() {
             diagBox.addView(r)
         }
         row(dialerOk, if (dialerOk) "ডিফল্ট ডায়ালার সেট আছে" else "ডিফল্ট ডায়ালার সেট নেই", "সেট করুন") { requestDialerRole() }
-        row(micOk, if (micOk) "মাইক অনুমতি চালু আছে" else "মাইক অনুমতি নেই (AI শুনতে পারবে না)", "অনুমতি") {
+        row(micOk, if (micOk) "মাইক অনুমতি চালু আছে" else "মাইক অনুমতি নেই", "অনুমতি") {
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_AI_RECORD_AUDIO)
         }
         row(fsiOk, if (fsiOk) "লক-স্ক্রিন কল UI চালু" else "ফুল-স্ক্রিন কল UI বন্ধ", "চালু করুন") { requestFullScreenIntent() }
-        row(batOk, if (batOk) "ব্যাটারি ছাড় চালু আছে" else "ব্যাটারি সীমাবদ্ধ (লক অবস্থায় বন্ধ হতে পারে)", "ছাড় দিন") { requestBatteryExemption() }
-        row(netOk, if (netOk) "ইন্টারনেট সংযোগ ঠিক আছে" else "ইন্টারনেট নেই (AI অফলাইন ফলব্যাক চলবে)")
-        row(keyCount > 0, if (keyCount > 0) "Gemini API Key সক্রিয়: ${keyCount}টি" else "Gemini API Key নেই (পুলে যোগ করুন)", "যোগ") { openSubPage(SubPage.GEMINI_KEYS) }
+        row(batOk, if (batOk) "ব্যাটারি ছাড় চালু আছে" else "ব্যাটারি সীমাবদ্ধ", "ছাড় দিন") { requestBatteryExemption() }
+        row(netOk, if (netOk) "ইন্টারনেট সংযোগ ঠিক আছে" else "ইন্টারনেট সংযোগ নেই")
+        row(keyCount > 0, if (keyCount > 0) "Gemini Key সক্রিয়: ${keyCount}টি" else "Gemini Key নেই", "যোগ") { openSubPage(SubPage.GEMINI_KEYS) }
     }
 
     private fun updateActiveVoiceBadge() {
@@ -2522,10 +2482,10 @@ class MainActivity : Activity() {
             }
         }
         queueText.text = when {
-            entries.isEmpty() -> "কিউ খালি — উপরে নম্বর পেস্ট করুন বা CSV যোগ করুন।"
-            shown.isEmpty() -> "এই ফিল্টার বা সার্চে কোনো নম্বর পাওয়া যায়নি।"
-            shown.size > 40 -> "প্রথম ৪০টি দেখানো হচ্ছে (মোট ${shown.size}টি) — খুঁজতে উপরের সার্চ বক্স ব্যবহার করুন।"
-            else -> "মোট ${shown.size}টি নম্বর দেখানো হয়েছে।"
+            entries.isEmpty() -> "কিউ খালি"
+            shown.isEmpty() -> "কোনো নম্বর পাওয়া যায়নি"
+            shown.size > 40 -> "প্রথম ৪০টি (মোট ${shown.size}টি)"
+            else -> "মোট ${shown.size}টি নম্বর"
         }
     }
 
@@ -2537,7 +2497,7 @@ class MainActivity : Activity() {
         EntryStatus.FAILED -> "ব্যর্থ"
         EntryStatus.BUSY -> "ব্যস্ত"
         EntryStatus.REJECTED -> "কেটে দিয়েছে"
-        EntryStatus.UNKNOWN -> "জানা যায়নি (টাইমার মোড, নিশ্চিত নয়)"
+        EntryStatus.UNKNOWN -> "জানা যায়নি"
     }
 
     private fun refreshLog() {
@@ -2619,8 +2579,7 @@ class MainActivity : Activity() {
             startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
                 Uri.parse("package:$packageName")))
         } catch (e: Exception) {
-            toast("সেটিংস খোলা যায়নি। Samsung: সেটিংস → ব্যাটারি → ব্যাকগ্রাউন্ড ব্যবহারের সীমা → " +
-                "Sleeping apps থেকে এই অ্যাপ বাদ দিন")
+            toast("ব্যাটারি সেটিংস খোলা যায়নি — সেটিংস থেকে ব্যাটারি স্লিপ বাদ দিন")
         }
     }
 
@@ -3621,7 +3580,6 @@ class MainActivity : Activity() {
                 toast("অডিও ফাইল বেশি বড় (সর্বোচ্চ ২০ MB)")
                 return
             }
-            val durMs = VoicePlayer.durationMs(VoiceSource.Rec(file, displayName))
             // durationMs ৬০ সেকেন্ডে cap করা, তাই আসল দৈর্ঘ্য আলাদা করে দেখি
             val realDur = try {
                 val r = android.media.MediaMetadataRetriever()
@@ -3854,10 +3812,10 @@ class MainActivity : Activity() {
         val vid = Prefs.getString(this, Prefs.ELEVEN_VOICE_ID, "")
         val vName = Prefs.getString(this, Prefs.ELEVEN_VOICE_NAME, "")
         elevenKeyStatus.text = when {
-            !hasKey -> "অবস্থা: API key সেভ করা নেই (ঐচ্ছিক — নিজস্ব key লাগবে)"
-            vid.isBlank() -> "অবস্থা: Key সেভ ✓ · এখন ভয়েস তালিকা আনুন বা Voice ID দিন"
-            vName.isNotBlank() -> "অবস্থা: প্রস্তুত ✓ · সক্রিয় ভয়েস: $vName"
-            else -> "অবস্থা: প্রস্তুত ✓ · Voice ID সেভ করা আছে"
+            !hasKey -> "API key সেভ করা নেই"
+            vid.isBlank() -> "Key সেভ ✓ · ভয়েস বাছুন বা ID দিন"
+            vName.isNotBlank() -> "প্রস্তুত ✓ · $vName"
+            else -> "প্রস্তুত ✓ · Voice ID সেভ আছে"
         }
         if (::elevenVoiceIdField.isInitialized && elevenVoiceIdField.text.toString().isBlank() && vid.isNotBlank()) {
             elevenVoiceIdField.setText(vid)

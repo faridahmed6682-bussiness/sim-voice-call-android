@@ -396,7 +396,7 @@ class InCallActivity : Activity() {
             )
             aiPanel.visibility = if (IncomingAiAgent.phase == IncomingAiAgent.Phase.AUTO_COUNTDOWN) {
                 aiPhaseText.text = "🤖 ${IncomingAiAgent.statusBn}"
-                aiTranscriptText.text = "চাইলে 'কল ধরুন' চেপে আপনি নিজেই কথা বলতে পারেন।"
+                aiTranscriptText.text = "চাইলে 'কল ধরুন' চাপুন।"
                 View.VISIBLE
             } else {
                 View.GONE

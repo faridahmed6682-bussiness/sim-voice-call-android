@@ -61,14 +61,6 @@ object Updater {
         }
     }
 
-    /** নেটওয়ার্ক কল — background thread থেকে ডাকুন। নতুন না থাকলে null। */
-    fun checkLatest(ctx: Context): UpdateInfo? =
-        when (val r = checkLatestResult(ctx)) {
-            is UpdateCheckResult.Available -> r.info
-            is UpdateCheckResult.UpToDate -> null
-            is UpdateCheckResult.Error -> throw Exception(r.reasonBn)
-        }
-
     private data class HttpResp(val code: Int, val body: String)
 
     private fun httpErrorBn(code: Int): String = when (code) {

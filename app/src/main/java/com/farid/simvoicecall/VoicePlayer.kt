@@ -236,8 +236,6 @@ object VoicePlayer {
         if (tts == null) initTts(ctx) { handler.post { run() } } else run()
     }
 
-    fun engineName(): String = try { tts?.defaultEngine ?: "" } catch (e: Exception) { "" }
-
     fun durationMs(source: VoiceSource): Long = when (source) {
         is VoiceSource.Tts -> (source.text.length * 90L).coerceIn(4_000, 60_000)
         is VoiceSource.Rec -> try {

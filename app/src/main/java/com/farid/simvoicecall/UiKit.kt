@@ -214,25 +214,6 @@ object UiKit {
         return c
     }
 
-    fun cardTitle(ctx: Context, parent: LinearLayout, title: String, subtitle: String? = null) {
-        parent.addView(TextView(ctx).apply {
-            text = title
-            textSize = 16f
-            setTextColor(BRAND)
-            typeface = Typeface.DEFAULT_BOLD
-            setPadding(0, 0, 0, if (subtitle != null) dp(ctx, 2) else dp(ctx, 8))
-        })
-        if (subtitle != null) {
-            parent.addView(TextView(ctx).apply {
-                text = subtitle
-                textSize = 13f
-                setTextColor(TEXT_MUTED)
-                setLineSpacing(dp(ctx, 2).toFloat(), 1f)
-                setPadding(0, 0, 0, dp(ctx, 9))
-            })
-        }
-    }
-
     /** Elevated card header with crisp tinted icon emblem (string glyph or vector drawable). */
     fun cardHeader(
         ctx: Context,
@@ -658,49 +639,6 @@ object UiKit {
         }
         parent.addView(pb)
         return pb
-    }
-
-    fun collapsibleBanner(
-        ctx: Context,
-        parent: LinearLayout,
-        title: String,
-        body: String
-    ) {
-        val card = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
-            background = rounded(WARN_BG, dp(ctx, 14).toFloat(), WARN_BORDER, dp(ctx, 1))
-            setPadding(dp(ctx, 14), dp(ctx, 10), dp(ctx, 14), dp(ctx, 10))
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                setMargins(0, 0, 0, dp(ctx, 12))
-            }
-        }
-        val header = TextView(ctx).apply {
-            text = "$title  ▾"
-            textSize = 14f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(WARN_TEXT)
-            minHeight = dp(ctx, 36)
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val content = TextView(ctx).apply {
-            text = body
-            textSize = 13f
-            setTextColor(WARN_TEXT)
-            setLineSpacing(dp(ctx, 3).toFloat(), 1f)
-            setPadding(0, dp(ctx, 6), 0, dp(ctx, 4))
-            visibility = View.GONE
-        }
-        header.setOnClickListener {
-            val open = content.visibility == View.VISIBLE
-            content.visibility = if (open) View.GONE else View.VISIBLE
-            header.text = if (open) "$title  ▾" else "$title  ▴"
-        }
-        card.addView(header)
-        card.addView(content)
-        parent.addView(card)
     }
 
     fun flowRow(ctx: Context, parent: LinearLayout): LinearLayout {

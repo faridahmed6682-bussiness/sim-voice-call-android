@@ -97,11 +97,11 @@ object AudioRouter {
         AudioRouteLogic.effectiveBoost(
             route = currentTargetRoute(ctx),
             speakerBoost = baseBoost,
-            loopbackBoost = Prefs.getBool(ctx, Prefs.LOOPBACK_BOOST, false)
+            loopbackBoost = Prefs.getBool(ctx, Prefs.LOOPBACK_BOOST, true)
         )
 
     fun effectiveLoopbackVolumePct(ctx: Context): Int =
-        Prefs.getInt(ctx, Prefs.LOOPBACK_VOLUME_PCT, 80).coerceIn(25, 100)
+        Prefs.getInt(ctx, Prefs.LOOPBACK_VOLUME_PCT, 95).coerceIn(25, 100)
 
     fun lastTestWavFile(ctx: Context): java.io.File =
         java.io.File(ctx.cacheDir, "loopback_test.wav")
@@ -231,7 +231,7 @@ object LoopbackMicTester {
         t.start()
 
         val testBoost = if (hw.connected) {
-            Prefs.getBool(appCtx, Prefs.LOOPBACK_BOOST, false)
+            Prefs.getBool(appCtx, Prefs.LOOPBACK_BOOST, true)
         } else {
             Prefs.getBool(appCtx, Prefs.BOOST, true)
         }

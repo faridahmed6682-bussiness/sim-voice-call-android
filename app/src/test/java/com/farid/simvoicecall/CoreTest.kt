@@ -448,13 +448,21 @@ class CoreTest {
         assertTrue(AudioRouteLogic.effectiveBoost(TargetCallRoute.WIRED_LOOPBACK, speakerBoost = false, loopbackBoost = true))
 
         assertTrue(!AudioRouteLogic.evaluateLoopbackTestPeak(2).first)
-        assertTrue(AudioRouteLogic.evaluateLoopbackTestPeak(45).first)
-        assertTrue(AudioRouteLogic.evaluateLoopbackTestPeak(96).first)
+        val weak = AudioRouteLogic.evaluateLoopbackTestPeak(25)
+        assertTrue(weak.first && weak.second.contains("দুর্বল"))
+        val strong = AudioRouteLogic.evaluateLoopbackTestPeak(55)
+        assertTrue(strong.first && strong.second.contains("পরিষ্কার"))
+        val loud = AudioRouteLogic.evaluateLoopbackTestPeak(96)
+        assertTrue(loud.first && loud.second.contains("জোরে"))
 
-        assertTrue(AudioRouteLogic.clarityBandGainMb(120) < 0)
+        assertTrue(AudioRouteLogic.clarityBandGainMb(100) < 0)
+        assertTrue(AudioRouteLogic.clarityBandGainMb(230) > 0)
         assertTrue(AudioRouteLogic.clarityBandGainMb(1000) > 0)
         assertTrue(AudioRouteLogic.clarityBandGainMb(3000) > 0)
-        assertEquals(0, AudioRouteLogic.clarityBandGainMb(500))
+        assertEquals(0, AudioRouteLogic.clarityBandGainMb(4200))
         assertTrue(AudioRouteLogic.clarityBandGainMb(8000) < 0)
+
+        assertEquals(800, AudioRouteLogic.effectiveBoostGainMb(TargetCallRoute.SPEAKER, 800))
+        assertEquals(1100, AudioRouteLogic.effectiveBoostGainMb(TargetCallRoute.WIRED_LOOPBACK, 800))
     }
 }

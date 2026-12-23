@@ -91,6 +91,7 @@ object CallEngine {
     private var hangupTimeoutRunnable: Runnable? = null
     private var hangupRetryRunnable: Runnable? = null
     private var lastSpeakerRetryMs = 0L
+    @Volatile private var lastVolumeCheckMs = 0L
     @Volatile private var manualRouteOverride: Boolean? = null
 
     fun addListener(l: () -> Unit) { if (!listeners.contains(l)) listeners.add(l) }
@@ -181,6 +182,7 @@ object CallEngine {
         pendingResult = null
         pendingNote = ""
         manualRouteOverride = null
+        lastVolumeCheckMs = 0L
         timerMode = !isDefaultDialer(ctx)
         VoicePlayer.initTts(ctx)
 
@@ -549,7 +551,10 @@ object CallEngine {
                     hangupAndFinish(CallResult.FAILED, msg)
                 })
             handler.postDelayed({
-                if (!finished && mySession == sessionId && voiceStarted) assertSpeaker(ctx)
+                if (!finished && mySession == sessionId && voiceStarted) {
+                    assertSpeaker(ctx)
+                    raiseMediaVolume(ctx)
+                }
             }, 500L)
         }.also { handler.postDelayed(it, CallTiming.POST_ANSWER_GREETING_DELAY_MS) }
     }
@@ -566,6 +571,10 @@ object CallEngine {
             if (!isPreferredRouteActive(ctx, svc) && now - lastSpeakerRetryMs > 450L) {
                 lastSpeakerRetryMs = now
                 ensurePreferredAudioRoute(ctx, svc)
+            }
+            if (now - lastVolumeCheckMs > 1000L) {
+                lastVolumeCheckMs = now
+                raiseMediaVolume(ctx)
             }
         }
         notifyListeners()

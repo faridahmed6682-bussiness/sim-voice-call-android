@@ -193,7 +193,7 @@ object VoicePlayer {
             VoiceGenderLogic.detectDeviceVoiceGender(it.name, it.features ?: emptySet())
         }
         val basePitch = Prefs.getInt(ctx, Prefs.TTS_PITCH, 100) / 100f
-        t.setSpeechRate(Prefs.getInt(ctx, Prefs.TTS_SPEED, 95) / 100f)
+        t.setSpeechRate(Prefs.getInt(ctx, Prefs.TTS_SPEED, 105) / 100f)
         t.setPitch(VoiceGenderLogic.effectivePitch(basePitch, targetGender, detectedGender))
     }
 
@@ -373,7 +373,7 @@ object VoicePlayer {
         val normalized = if (useNormalize) BanglaTtsNormalizer.normalize(rawText) else rawText
         val usePause = !isHybridGreeting &&
             (ctx?.let { Prefs.getBool(it, Prefs.TTS_SENTENCE_PAUSE, true) } ?: true)
-        val pauseMs = (ctx?.let { Prefs.getInt(it, Prefs.TTS_PAUSE_MS, 350) } ?: 350)
+        val pauseMs = (ctx?.let { Prefs.getInt(it, Prefs.TTS_PAUSE_MS, 250) } ?: 250)
             .toLong().coerceIn(150L, 1200L)
         val useClarityEq = ctx != null &&
             AudioRouter.isWiredLoopbackTarget(ctx) &&
@@ -390,8 +390,11 @@ object VoicePlayer {
                 if (sid != AudioManager.ERROR) {
                     params.putInt(TextToSpeech.Engine.KEY_PARAM_SESSION_ID, sid)
                     if (boostOn) {
+                        val gainMb = AudioRouteLogic.effectiveBoostGainMb(
+                            AudioRouter.currentTargetRoute(ctx), 800
+                        )
                         ttsEnhancer = LoudnessEnhancer(sid).apply {
-                            setTargetGain(800)
+                            setTargetGain(gainMb)
                             enabled = true
                         }
                     }
@@ -453,8 +456,11 @@ object VoicePlayer {
             mp.setOnPreparedListener { p ->
                 if (boostOn) {
                     try {
+                        val route = lastCtx?.let { AudioRouter.currentTargetRoute(it) }
+                            ?: TargetCallRoute.SPEAKER
+                        val gainMb = AudioRouteLogic.effectiveBoostGainMb(route, 700)
                         enhancer = LoudnessEnhancer(p.audioSessionId).apply {
-                            setTargetGain(700) // +7dB
+                            setTargetGain(gainMb)
                             enabled = true
                         }
                     } catch (e: Exception) { /* বুস্ট না হলেও চলবে */ }

@@ -933,7 +933,7 @@ class MainActivity : Activity() {
             Prefs.putString(this, Prefs.AUDIO_OUTPUT_MODE, mode)
             refreshLoopbackHardwareUi()
         }
-        val initLoopVol = Prefs.getInt(this, Prefs.LOOPBACK_VOLUME_PCT, 80).coerceIn(25, 100)
+        val initLoopVol = Prefs.getInt(this, Prefs.LOOPBACK_VOLUME_PCT, 95).coerceIn(25, 100)
         loopbackVolLabel = label(loopbackCard, "লুপব্যাক ভলিউম লেভেল: ${initLoopVol}%", 13f, UiKit.TEXT_MUTED)
         loopbackCard.addView(SeekBar(this).apply {
             max = 75 // 25..100
@@ -948,7 +948,7 @@ class MainActivity : Activity() {
                 override fun onStopTrackingTouch(s: SeekBar?) {}
             })
         })
-        check(loopbackCard, "লুপব্যাক অবস্থায় ভলিউম বুস্ট (+8dB)", Prefs.LOOPBACK_BOOST, false)
+        check(loopbackCard, "লুপব্যাক অবস্থায় ভলিউম বুস্ট (+11dB)", Prefs.LOOPBACK_BOOST, true)
         check(loopbackCard, "কণ্ঠ স্পষ্টতা ইকুয়ালাইজার (ভয়েস EQ)", Prefs.LOOPBACK_CLARITY_EQ, true)
         loopbackTestBtn = btn(loopbackCard, "🎙 লুপব্যাক কেবল টেস্ট (মাইক যাচাই)", UiKit.BtnStyle.TONAL) {
             startLoopbackTest()
@@ -1025,7 +1025,7 @@ class MainActivity : Activity() {
         speedLabel = label(studioCard, "", 13f, UiKit.TEXT_PRIMARY)
         studioCard.addView(SeekBar(this).apply {
             max = 100
-            progress = Prefs.getInt(this@MainActivity, Prefs.TTS_SPEED, 95) - 50
+            progress = Prefs.getInt(this@MainActivity, Prefs.TTS_SPEED, 105) - 50
             progressTintList = android.content.res.ColorStateList.valueOf(UiKit.PRIMARY)
             thumbTintList = android.content.res.ColorStateList.valueOf(UiKit.PRIMARY)
             setOnSeekBarChangeListener(seekListener { v ->
@@ -1052,7 +1052,7 @@ class MainActivity : Activity() {
         label(studioCard, "বিরতির সময়:", 13f, UiKit.TEXT_MUTED)
         val pauseOptions = listOf(250, 350, 500)
         spinner(studioCard, pauseOptions.map { "${it} ms" },
-            pauseOptions.indexOf(Prefs.getInt(this, Prefs.TTS_PAUSE_MS, 350)).coerceAtLeast(1)) { pos ->
+            pauseOptions.indexOf(Prefs.getInt(this, Prefs.TTS_PAUSE_MS, 250)).coerceAtLeast(0)) { pos ->
             Prefs.putInt(this, Prefs.TTS_PAUSE_MS, pauseOptions[pos])
         }
         val stRow = UiKit.buttonRow(this, studioCard)
@@ -2709,7 +2709,7 @@ class MainActivity : Activity() {
 
     private fun refreshSpeedPitchLabels() {
         if (::speedLabel.isInitialized) {
-            speedLabel.text = "গতি (speed): ${Prefs.getInt(this, Prefs.TTS_SPEED, 95)}%"
+            speedLabel.text = "গতি (speed): ${Prefs.getInt(this, Prefs.TTS_SPEED, 105)}%"
         }
         if (::pitchLabel.isInitialized) {
             pitchLabel.text = "পিচ (pitch): ${Prefs.getInt(this, Prefs.TTS_PITCH, 100)}%"
@@ -3096,7 +3096,7 @@ class MainActivity : Activity() {
                     createdAtMs = System.currentTimeMillis(),
                     text = text,
                     voiceName = Prefs.getString(this, Prefs.TTS_VOICE, ""),
-                    speed = Prefs.getInt(this, Prefs.TTS_SPEED, 95) / 100f,
+                    speed = Prefs.getInt(this, Prefs.TTS_SPEED, 105) / 100f,
                     pitch = Prefs.getInt(this, Prefs.TTS_PITCH, 100) / 100f
                 )
                 Recordings.add(this, rec)

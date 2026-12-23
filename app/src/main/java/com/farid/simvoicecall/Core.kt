@@ -1287,18 +1287,26 @@ object AudioRouteLogic {
 
     fun evaluateLoopbackTestPeak(peakPct: Int): Pair<Boolean, String> = when {
         peakPct < 4 -> false to "মাইকে সিগন্যাল আসেনি ($peakPct%) — কেবল ও পিন সংযোগ দেখুন"
-        peakPct > 92 -> true to "সিগন্যাল খুব জোরে ($peakPct%) — শব্দ ফাটলে লুপব্যাক ভলিউম কমান"
+        peakPct < 40 -> true to "সিগন্যাল দুর্বল ($peakPct%) — লুপব্যাক ভলিউম ৯৫–১০০% ও বুস্ট চালু করুন, এবং ইয়ারবাড মাইকের আরও কাছে রাখুন"
+        peakPct > 92 -> true to "সিগন্যাল খুব জোরে ($peakPct%) — শব্দ ফাটলে লুপব্যাক ভলিউম একটু কমান"
         else -> true to "কেবল ঠিক আছে — মাইকে পরিষ্কার সিগন্যাল যাচ্ছে ($peakPct%)"
     }
 
     /**
      * সস্তা ইয়ারফোন/লুপব্যাকে ভয়েস স্পষ্টতা:
-     * <250Hz ভারী/ঘোঁৎঘোঁৎ সাউন্ড কমানো, 800-3600Hz কণ্ঠের স্পষ্টতা বাড়ানো, >4500Hz কর্কশ শিস কমানো (millibels)।
+     * <150Hz গুমগুম শব্দ কমানো, 150-500Hz কণ্ঠের স্বাভাবিক ভরাট ভাব রাখা,
+     * 501-4000Hz কথার স্পষ্টতা বাড়ানো, >4500Hz কর্কশ শিস কমানো (millibels)।
      */
     fun clarityBandGainMb(centerHz: Int): Int = when {
-        centerHz < 250 -> -400
-        centerHz in 800..3600 -> 350
+        centerHz < 150 -> -300
+        centerHz in 150..500 -> 150
+        centerHz in 501..4000 -> 550
         centerHz > 4500 -> -200
         else -> 0
+    }
+
+    fun effectiveBoostGainMb(route: TargetCallRoute, speakerGainMb: Int): Int = when (route) {
+        TargetCallRoute.SPEAKER -> speakerGainMb
+        TargetCallRoute.WIRED_LOOPBACK -> 1100
     }
 }

@@ -493,7 +493,7 @@ class CoreTest {
             language = "bn-BD",
             gender = "female"
         )
-        assertTrue(ttsPayload.contains("\"to\":\"8801712345678\""))
+        assertTrue(ttsPayload.contains("\"destinations\":[{\"to\":\"8801712345678\"}]"))
         assertTrue(ttsPayload.contains("\"from\":\"442032864231\""))
         assertTrue(ttsPayload.contains("\"language\":\"bn-BD\""))
         assertTrue(ttsPayload.contains("\"gender\":\"female\""))
@@ -507,6 +507,7 @@ class CoreTest {
             gender = "male",
             audioFileUrl = "https://example.com/voice.mp3"
         )
+        assertTrue(audioPayload.contains("\"destinations\":[{\"to\":\"8801712345678\"}]"))
         assertTrue(audioPayload.contains("\"audioFileUrl\":\"https://example.com/voice.mp3\""))
         assertTrue(!audioPayload.contains("\"from\""))
 

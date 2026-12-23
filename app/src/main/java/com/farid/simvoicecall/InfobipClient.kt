@@ -73,7 +73,11 @@ object InfobipClient {
         gender: String,
         audioFileUrl: String = ""
     ): String {
-        val msg = linkedMapOf<String, Any?>("to" to to)
+        val msg = linkedMapOf<String, Any?>(
+            "destinations" to listOf(
+                linkedMapOf<String, Any?>("to" to to)
+            )
+        )
         val cleanFrom = asciiDigits(from)
         if (cleanFrom.length in 6..15) {
             msg["from"] = cleanFrom

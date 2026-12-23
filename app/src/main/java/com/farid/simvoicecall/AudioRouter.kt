@@ -236,11 +236,10 @@ object LoopbackMicTester {
         thread = t
         t.start()
 
-        val testBoost = if (hw.connected) {
-            Prefs.getBool(appCtx, Prefs.LOOPBACK_BOOST, true)
-        } else {
+        val testBoost = AudioRouter.effectiveCallBoost(
+            appCtx,
             Prefs.getBool(appCtx, Prefs.BOOST, true)
-        }
+        )
         VoicePlayer.playPreview(
             appCtx,
             VoiceSource.Tts("আসসালামু আলাইকুম। লুপব্যাক কেবল টেস্ট চলছে।"),

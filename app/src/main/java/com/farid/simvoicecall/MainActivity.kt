@@ -2900,7 +2900,8 @@ class MainActivity : Activity() {
         }
         if (text.length > 600) { toast("লেখা বেশি লম্বা (সর্বোচ্চ ৬০০ অক্ষর)"); return }
         val voice = currentVoice(Scripts.render(text, name = ""))
-        VoicePlayer.playPreview(this, voice, Prefs.getBool(this, Prefs.BOOST, true),
+        VoicePlayer.playPreview(this, voice,
+            AudioRouter.effectiveCallBoost(this, Prefs.getBool(this, Prefs.BOOST, true)),
             done = { toast("প্রিভিউ শেষ") },
             error = { toast(it) })
     }
@@ -3069,7 +3070,7 @@ class MainActivity : Activity() {
             btn(row, "▶ শুনুন", UiKit.BtnStyle.OUTLINE, weight = 1f) {
                 VoicePlayer.playPreview(this,
                     VoiceSource.Rec(Recordings.file(this, rec), rec.name),
-                    Prefs.getBool(this, Prefs.BOOST, true),
+                    AudioRouter.effectiveCallBoost(this, Prefs.getBool(this, Prefs.BOOST, true)),
                     done = {}, error = { toast(it) })
             }
             btn(row, if (isSelected) "বাছা আছে" else "ব্যবহার",

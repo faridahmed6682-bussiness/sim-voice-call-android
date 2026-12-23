@@ -392,23 +392,24 @@ object VoicePlayer {
         ttsEq = null
         try { ttsDynamics?.release() } catch (_: Exception) {}
         ttsDynamics = null
-        if ((boostOn || useClarityEq || useLimiter) && ctx != null) {
+        val gainMb = if (boostOn && ctx != null) {
+            AudioRouteLogic.effectiveBoostGainMb(
+                route = AudioRouter.currentTargetRoute(ctx),
+                speakerGainMb = 800,
+                loopbackBoostDb = AudioRouter.effectiveLoopbackBoostDb(ctx)
+            )
+        } else 0
+        val needSession = (gainMb > 0 || useClarityEq || useLimiter) && ctx != null
+        if (needSession && ctx != null) {
             try {
                 val am = ctx.getSystemService(AudioManager::class.java)
                 val sid = am?.generateAudioSessionId() ?: AudioManager.ERROR
                 if (sid != AudioManager.ERROR) {
                     params.putInt(TextToSpeech.Engine.KEY_PARAM_SESSION_ID, sid)
-                    if (boostOn) {
-                        val gainMb = AudioRouteLogic.effectiveBoostGainMb(
-                            route = AudioRouter.currentTargetRoute(ctx),
-                            speakerGainMb = 800,
-                            loopbackBoostDb = AudioRouter.effectiveLoopbackBoostDb(ctx)
-                        )
-                        if (gainMb > 0) {
-                            ttsEnhancer = LoudnessEnhancer(sid).apply {
-                                setTargetGain(gainMb)
-                                enabled = true
-                            }
+                    if (gainMb > 0) {
+                        ttsEnhancer = LoudnessEnhancer(sid).apply {
+                            setTargetGain(gainMb)
+                            enabled = true
                         }
                     }
                     if (useClarityEq) {
@@ -478,6 +479,8 @@ object VoicePlayer {
                         val loopbackDb = ctxNow?.let { AudioRouter.effectiveLoopbackBoostDb(it) } ?: 11
                         val gainMb = AudioRouteLogic.effectiveBoostGainMb(route, 700, loopbackDb)
                         if (gainMb > 0) {
+                            try { enhancer?.release() } catch (_: Exception) {}
+                            enhancer = null
                             enhancer = LoudnessEnhancer(p.audioSessionId).apply {
                                 setTargetGain(gainMb)
                                 enabled = true

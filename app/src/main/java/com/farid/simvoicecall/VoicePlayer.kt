@@ -80,8 +80,9 @@ object VoicePlayer {
                         utteranceId?.startsWith("simvc_hybrid_") == true -> {
                             val f = pendingHybridFile
                             pendingHybridFile = null
+                            if (callPlaying) lastCtx?.let { AppLog.add(it, "হাইব্রিড সালাম শেষ → রেকর্ডিং শুরু হচ্ছে") }
                             if (playing && f != null && f.exists()) {
-                                handler.postDelayed({ if (playing) playFileOnce(f) }, 300)
+                                handler.postDelayed({ if (playing) playFileOnce(f) }, 50)
                             } else if (playing) {
                                 nextRepeat()
                             }
@@ -90,7 +91,10 @@ object VoicePlayer {
                             utteranceId?.startsWith("simvc_pause_") == true -> {
                             // পরের বাক্য বা বিরতি কিউতে আছে — অপেক্ষা করি
                         }
-                        else -> nextRepeat()
+                        else -> {
+                            if (callPlaying) lastCtx?.let { AppLog.add(it, "TTS পুরো মেসেজ শেষ") }
+                            nextRepeat()
+                        }
                     }
                 }
             }
@@ -105,7 +109,10 @@ object VoicePlayer {
                         pendingHybridFile = null
                         if (playing && f != null && f.exists()) playFileOnce(f)
                         else fail("হাইব্রিড ভয়েস বাজাতে সমস্যা হয়েছে")
-                    } else fail("TTS বাজাতে সমস্যা হয়েছে")
+                    } else {
+                        if (callPlaying) lastCtx?.let { AppLog.add(it, "TTS এরর ($utteranceId)") }
+                        fail("TTS বাজাতে সমস্যা হয়েছে")
+                    }
                 }
             }
             override fun onError(utteranceId: String?, errorCode: Int) {
@@ -118,7 +125,10 @@ object VoicePlayer {
                         pendingHybridFile = null
                         if (playing && f != null && f.exists()) playFileOnce(f)
                         else fail("হাইব্রিড ভয়েস বাজাতে সমস্যা হয়েছে (কোড $errorCode)")
-                    } else fail("TTS বাজাতে সমস্যা হয়েছে (কোড $errorCode)")
+                    } else {
+                        if (callPlaying) lastCtx?.let { AppLog.add(it, "TTS এরর ($utteranceId, কোড $errorCode)") }
+                        fail("TTS বাজাতে সমস্যা হয়েছে (কোড $errorCode)")
+                    }
                 }
             }
         })
@@ -374,7 +384,8 @@ object VoicePlayer {
         }
         val useNormalize = ctx?.let { Prefs.getBool(it, Prefs.TTS_NATURAL_NORMALIZE, true) } ?: true
         val normalized = if (useNormalize) BanglaTtsNormalizer.normalize(rawText) else rawText
-        val usePause = !isHybridGreeting &&
+        val isLoopbackCall = callPlaying && ctx != null && AudioRouter.isWiredLoopbackTarget(ctx)
+        val usePause = !isHybridGreeting && !isLoopbackCall &&
             (ctx?.let { Prefs.getBool(it, Prefs.TTS_SENTENCE_PAUSE, true) } ?: true)
         val pauseMs = (ctx?.let { Prefs.getInt(it, Prefs.TTS_PAUSE_MS, 250) } ?: 250)
             .toLong().coerceIn(150L, 1200L)
@@ -506,9 +517,16 @@ object VoicePlayer {
                     mediaDynamics = null
                     applyAntiClipLimiter(p.audioSessionId) { mediaDynamics = it }
                 }
+                if (callPlaying) {
+                    val durSec = (p.duration.coerceAtLeast(0)) / 1000
+                    lastCtx?.let { AppLog.add(it, "রেকর্ডিং প্লে শুরু (${durSec} সেকেন্ড)") }
+                }
                 p.start()
             }
-            mp.setOnCompletionListener { handler.post { nextRepeat() } }
+            mp.setOnCompletionListener {
+                if (callPlaying) lastCtx?.let { AppLog.add(it, "রেকর্ডিং প্লে শেষ") }
+                handler.post { nextRepeat() }
+            }
             mp.setOnErrorListener { _, what, extra ->
                 handler.post { fail("রেকর্ডিং বাজাতে সমস্যা (কোড $what/$extra)") }
                 true

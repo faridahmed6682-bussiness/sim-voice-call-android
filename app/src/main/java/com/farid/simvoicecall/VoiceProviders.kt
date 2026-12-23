@@ -16,6 +16,7 @@ enum class CloudVoiceProvider(
     val id: String,
     val titleBn: String,
     val shortName: String,
+    val priceBadgeBn: String,
     val defaultUrl: String,
     val urlHintBn: String,
     val idLabelBn: String,
@@ -32,6 +33,7 @@ enum class CloudVoiceProvider(
         id = "infobip",
         titleBn = "Infobip",
         shortName = "Infobip",
+        priceBadgeBn = "১৫ ফ্রি ট্রায়াল",
         defaultUrl = "https://4kp1l8.api.infobip.com",
         urlHintBn = "Base URL (যেমন https://xxxx.api.infobip.com)",
         idLabelBn = "",
@@ -42,12 +44,47 @@ enum class CloudVoiceProvider(
         supportsTts = true,
         maxAudioBytes = InfobipClient.MAX_AUDIO_BYTES,
         authSummaryBn = "App Key",
-        noteBn = "বাংলা TTS, audioFileUrl (৪ MB), বাল্ক, মাল্টি-ভয়েস, রিট্রাই ও ৪৮ ঘণ্টার ডেলিভারি লগ সমর্থিত।"
+        noteBn = "ফ্রি ট্রায়ালে ১৫টি কল। বাংলা TTS, audioFileUrl (৪ MB), বাল্ক, মাল্টি-ভয়েস ও ৪৮ ঘণ্টার ডেলিভারি লগ সমর্থিত।"
+    ),
+    AWAJDIGITAL(
+        id = "awajdigital",
+        titleBn = "AwajDigital (বাংলাদেশ)",
+        shortName = "AwajDigital",
+        priceBadgeBn = "🇧🇩 ~৳০.৫৫/মি.",
+        defaultUrl = "https://api.awajdigital.com/api",
+        urlHintBn = "Base URL (ডিফল্ট: https://api.awajdigital.com/api)",
+        idLabelBn = "",
+        secretLabelBn = "AwajDigital Bearer Token",
+        needsAccountId = false,
+        requiresFrom = false,
+        supportsAudioUrl = true,
+        supportsTts = true,
+        maxAudioBytes = InfobipClient.MAX_AUDIO_BYTES,
+        authSummaryBn = "Bearer Token",
+        noteBn = "বাংলাদেশি সবচেয়ে সাশ্রয়ী ভয়েস/OBD গেটওয়ে (~৳০.৫৫/মি., মাসিক ফি নেই)। সরাসরি বাংলা TTS ও অডিও URL কল সমর্থিত; From (096...) ঐচ্ছিক।"
+    ),
+    MOCEAN(
+        id = "mocean",
+        titleBn = "MoceanAPI (এশিয়া/BD)",
+        shortName = "MoceanAPI",
+        priceBadgeBn = "🌏 সাশ্রয়ী এশিয়া",
+        defaultUrl = "https://rest.moceanapi.com/rest/2/voice/dial",
+        urlHintBn = "Endpoint (ডিফল্ট: https://rest.moceanapi.com/rest/2/voice/dial)",
+        idLabelBn = "",
+        secretLabelBn = "Mocean API Token (Bearer)",
+        needsAccountId = false,
+        requiresFrom = false,
+        supportsAudioUrl = true,
+        supportsTts = true,
+        maxAudioBytes = InfobipClient.MAX_AUDIO_BYTES,
+        authSummaryBn = "Bearer Token",
+        noteBn = "এশিয়া-কেন্দ্রিক সাশ্রয়ী REST API — webhook ছাড়াই inline TTS (say) ও অডিও URL (play) কল পাঠায়; From ঐচ্ছিক।"
     ),
     TWILIO(
         id = "twilio",
         titleBn = "Twilio",
         shortName = "Twilio",
+        priceBadgeBn = "আন্তর্জাতিক $",
         defaultUrl = "https://api.twilio.com",
         urlHintBn = "Base URL (ডিফল্ট: https://api.twilio.com)",
         idLabelBn = "Account SID (ACxxxx…)",
@@ -58,12 +95,13 @@ enum class CloudVoiceProvider(
         supportsTts = true,
         maxAudioBytes = InfobipClient.MAX_AUDIO_BYTES,
         authSummaryBn = "Basic SID:Token",
-        noteBn = "ইনলাইন TwiML (<Say>/<Play>) ব্যবহার করে — কোনো webhook সার্ভার লাগবে না। From নম্বর আবশ্যক।"
+        noteBn = "ইনলাইন TwiML (<Say>/<Play>) — webhook ছাড়াই কাজ করে। আন্তর্জাতিক BD রেট তুলনামূলক বেশি ও From আবশ্যক।"
     ),
     CLICKSEND(
         id = "clicksend",
         titleBn = "ClickSend",
         shortName = "ClickSend",
+        priceBadgeBn = "আন্তর্জাতিক $",
         defaultUrl = "https://rest.clicksend.com/v3/voice/send",
         urlHintBn = "Endpoint (ডিফল্ট: https://rest.clicksend.com/v3/voice/send)",
         idLabelBn = "ClickSend Username",
@@ -80,6 +118,7 @@ enum class CloudVoiceProvider(
         id = "messagebird",
         titleBn = "MessageBird (Bird)",
         shortName = "Bird",
+        priceBadgeBn = "আন্তর্জাতিক $",
         defaultUrl = "https://voice.messagebird.com/calls",
         urlHintBn = "Endpoint (ডিফল্ট: https://voice.messagebird.com/calls)",
         idLabelBn = "",
@@ -96,6 +135,7 @@ enum class CloudVoiceProvider(
         id = "sinch",
         titleBn = "Sinch",
         shortName = "Sinch",
+        priceBadgeBn = "আন্তর্জাতিক $",
         defaultUrl = "https://calling.api.sinch.com/calling/v1/callouts",
         urlHintBn = "Regional URL (যেমন calling-apse1.api.sinch.com/calling/v1/callouts)",
         idLabelBn = "Application Key",
@@ -112,6 +152,7 @@ enum class CloudVoiceProvider(
         id = "vonage",
         titleBn = "Vonage (Nexmo)",
         shortName = "Vonage",
+        priceBadgeBn = "আন্তর্জাতিক $",
         defaultUrl = "https://api.nexmo.com/v1/calls",
         urlHintBn = "Endpoint (ডিফল্ট: https://api.nexmo.com/v1/calls)",
         idLabelBn = "",
@@ -126,10 +167,11 @@ enum class CloudVoiceProvider(
     ),
     CUSTOM(
         id = "custom",
-        titleBn = "কাস্টম REST API",
-        shortName = "Custom",
+        titleBn = "যেকোনো BD/কাস্টম API",
+        shortName = "Custom BD",
+        priceBadgeBn = "🇧🇩 লোকাল OBD",
         defaultUrl = "",
-        urlHintBn = "আপনার HTTPS Endpoint URL (যেমন https://api.example.com/call)",
+        urlHintBn = "আপনার প্যানেলের HTTPS URL (যেমন MiMSMS/BoomCast/Worker)",
         idLabelBn = "Username / Account ID (Basic হলে)",
         secretLabelBn = "API Key / Bearer Token (ঐচ্ছিক)",
         needsAccountId = false,
@@ -137,8 +179,8 @@ enum class CloudVoiceProvider(
         supportsAudioUrl = true,
         supportsTts = true,
         maxAudioBytes = InfobipClient.MAX_AUDIO_BYTES,
-        authSummaryBn = "Custom Header",
-        noteBn = "যেকোনো BD OBD গেটওয়ে বা নিজের Worker/Server-এ নিরাপদ HTTPS JSON POST পাঠায় (SSRF ব্লকসহ)।"
+        authSummaryBn = "Custom JSON",
+        noteBn = "প্যানেল-ভিত্তিক BD গেটওয়ে (MiMSMS, BoomCast, BulkSMSDhaka) বা নিজস্ব HTTPS প্রক্সিতে প্রিসেট JSON পাঠায় (SSRF ব্লকসহ)।"
     );
 
     companion object {
@@ -211,8 +253,40 @@ data class ProviderBulkResult(
 )
 
 object VoiceProviders {
+    data class CustomJsonPreset(
+        val id: String,
+        val labelBn: String,
+        val authType: CustomAuthType,
+        val headerName: String,
+        val template: String
+    )
+
     const val DEFAULT_CUSTOM_TEMPLATE =
         """{"to":"{{to}}","from":"{{from}}","name":"{{name}}","text":"{{text}}","language":"{{language}}","audioFileUrl":"{{audioFileUrl}}","bulkId":"{{bulkId}}"}"""
+
+    val CUSTOM_PRESETS = listOf(
+        CustomJsonPreset(
+            id = "bd_std",
+            labelBn = "🇧🇩 BD সাধারণ",
+            authType = CustomAuthType.BEARER,
+            headerName = "X-API-Key",
+            template = DEFAULT_CUSTOM_TEMPLATE
+        ),
+        CustomJsonPreset(
+            id = "bd_panel_body",
+            labelBn = "🇧🇩 BD প্যানেল বডি",
+            authType = CustomAuthType.NONE,
+            headerName = "X-API-Key",
+            template = """{"apiKey":"{{apiKey}}","userName":"{{accountId}}","mobile":"{{to01}}","message":"{{text}}","audioUrl":"{{audioFileUrl}}"}"""
+        ),
+        CustomJsonPreset(
+            id = "webhook_proxy",
+            labelBn = "⚡ Worker প্রক্সি",
+            authType = CustomAuthType.X_API_KEY,
+            headerName = "X-API-Key",
+            template = """{"to":"{{toPlus}}","to01":"{{to01}}","from":"{{from}}","name":"{{name}}","text":"{{text}}","language":"{{language}}","audioFileUrl":"{{audioFileUrl}}","bulkId":"{{bulkId}}"}"""
+        )
+    )
 
     private val SINCH_HOST_REGEX = Regex("^calling(-[a-z0-9]+)?\\.api\\.sinch\\.com$")
 
@@ -260,6 +334,8 @@ object VoiceProviders {
         val host = try { URI(url).host?.lowercase()?.trimEnd('.') ?: return false } catch (_: Exception) { return false }
         return when (provider) {
             CloudVoiceProvider.INFOBIP -> InfobipClient.normalizeBaseUrl(url) != null
+            CloudVoiceProvider.AWAJDIGITAL -> host == "api.awajdigital.com"
+            CloudVoiceProvider.MOCEAN -> host == "rest.moceanapi.com"
             CloudVoiceProvider.TWILIO -> host == "api.twilio.com"
             CloudVoiceProvider.CLICKSEND -> host == "rest.clicksend.com"
             CloudVoiceProvider.MESSAGEBIRD -> host == "voice.messagebird.com"
@@ -267,6 +343,11 @@ object VoiceProviders {
             CloudVoiceProvider.VONAGE -> host == "api.nexmo.com"
             CloudVoiceProvider.CUSTOM -> validateSafePublicHttpsUrl(url) != null
         }
+    }
+
+    fun toLocalBd01(norm880: String): String {
+        val digits = norm880.trim().trimStart('+')
+        return if (digits.startsWith("880") && digits.length >= 13) "0" + digits.removePrefix("880") else digits
     }
 
     fun basicAuthHeader(user: String, pass: String): String {
@@ -300,6 +381,90 @@ object VoiceProviders {
             if (s.length >= 4) out = out.replace(s, "[hidden]")
         }
         return InfobipClient.sanitizeErrorDetail(out)
+    }
+
+    fun normalizeAwajDigitalEndpoint(baseUrlRaw: String, hasAudioUrl: Boolean): String {
+        val safe = validateSafePublicHttpsUrl(baseUrlRaw.ifBlank { CloudVoiceProvider.AWAJDIGITAL.defaultUrl })
+            ?: throw IllegalArgumentException("সঠিক https://api.awajdigital.com URL দিন")
+        if (!isAllowedHost(CloudVoiceProvider.AWAJDIGITAL, safe)) {
+            throw IllegalArgumentException("AwajDigital-এর জন্য শুধু https://api.awajdigital.com অনুমোদিত")
+        }
+        val uri = URI(safe)
+        val root = "${uri.scheme}://${uri.host}"
+        val path = if (hasAudioUrl) "/api/broadcasts/direct" else "/api/broadcasts/direct-tts"
+        return "$root$path"
+    }
+
+    fun buildAwajDirectAudioPayload(from: String, to: String, audioFileUrl: String): String {
+        val map = linkedMapOf<String, Any?>(
+            "phoneNumbers" to listOf(toLocalBd01(to)),
+            "voices" to listOf(audioFileUrl.trim())
+        )
+        if (from.isNotBlank()) map["from"] = from.trim()
+        return MiniJson.stringify(map)
+    }
+
+    fun buildAwajDirectTtsPayload(from: String, to: String, text: String): String {
+        val map = linkedMapOf<String, Any?>(
+            "to" to listOf(toLocalBd01(to)),
+            "text" to text.trim()
+        )
+        if (from.isNotBlank()) map["from"] = from.trim()
+        return MiniJson.stringify(map)
+    }
+
+    fun normalizeMoceanEndpoint(baseUrlRaw: String): String {
+        val safe = validateSafePublicHttpsUrl(baseUrlRaw.ifBlank { CloudVoiceProvider.MOCEAN.defaultUrl })
+            ?: throw IllegalArgumentException("সঠিক https://rest.moceanapi.com URL দিন")
+        if (!isAllowedHost(CloudVoiceProvider.MOCEAN, safe)) {
+            throw IllegalArgumentException("MoceanAPI-এ শুধু https://rest.moceanapi.com অনুমোদিত")
+        }
+        val uri = URI(safe)
+        return if (uri.path.isNullOrBlank() || uri.path == "/") {
+            "${uri.scheme}://${uri.host}/rest/2/voice/dial"
+        } else safe
+    }
+
+    fun buildMoceanFormBody(
+        from: String,
+        to: String,
+        text: String,
+        audioFileUrl: String,
+        language: String
+    ): String {
+        val command = if (audioFileUrl.isNotBlank()) {
+            MiniJson.stringify(
+                listOf(
+                    linkedMapOf<String, Any?>(
+                        "action" to "play",
+                        "file" to audioFileUrl.trim()
+                    )
+                )
+            )
+        } else {
+            val langCode = when (InfobipClient.normalizeLanguage(language)) {
+                "bn" -> "bn-IN"
+                "hi" -> "hi-IN"
+                "ar" -> "ar-XA"
+                else -> "en-GB"
+            }
+            MiniJson.stringify(
+                listOf(
+                    linkedMapOf<String, Any?>(
+                        "action" to "say",
+                        "language" to langCode,
+                        "text" to text.trim()
+                    )
+                )
+            )
+        }
+        fun enc(v: String) = URLEncoder.encode(v, "UTF-8")
+        val parts = ArrayList<String>()
+        parts.add("mocean-to=${enc(to)}")
+        if (from.isNotBlank()) parts.add("mocean-from=${enc(from.trim())}")
+        parts.add("mocean-command=${enc(command)}")
+        parts.add("mocean-resp-format=JSON")
+        return parts.joinToString("&")
     }
 
     fun normalizeTwilioEndpoint(baseUrlRaw: String, accountSid: String): String {
@@ -452,12 +617,15 @@ object VoiceProviders {
         val tpl = req.customJsonTemplate.trim().ifEmpty { DEFAULT_CUSTOM_TEMPLATE }
         return tpl
             .replace("{{toPlus}}", escapeJsonValue("+$normTo"))
+            .replace("{{to01}}", escapeJsonValue(toLocalBd01(normTo)))
             .replace("{{to}}", escapeJsonValue(normTo))
             .replace("{{from}}", escapeJsonValue(cleanFrom))
             .replace("{{name}}", escapeJsonValue(req.name))
             .replace("{{text}}", escapeJsonValue(req.text.trim()))
             .replace("{{language}}", escapeJsonValue(InfobipClient.normalizeLanguage(req.language)))
             .replace("{{audioFileUrl}}", escapeJsonValue(req.audioFileUrl.trim()))
+            .replace("{{accountId}}", escapeJsonValue(req.accountId.trim()))
+            .replace("{{apiKey}}", escapeJsonValue(req.secret.trim()))
             .replace("{{bulkId}}", escapeJsonValue(req.bulkId.ifBlank { "svc-${System.currentTimeMillis()}" }))
     }
 
@@ -544,6 +712,23 @@ object VoiceProviders {
                     description = res.description, audioFileUrl = res.audioFileUrl
                 )
             }
+            CloudVoiceProvider.AWAJDIGITAL -> {
+                val hasAudio = cleanAudio.isNotEmpty()
+                targetUrl = normalizeAwajDigitalEndpoint(req.url, hasAudio)
+                contentType = "application/json"
+                headers["Authorization"] = "Bearer $cleanSecret"
+                body = if (hasAudio) {
+                    buildAwajDirectAudioPayload(cleanFrom, normTo, cleanAudio)
+                } else {
+                    buildAwajDirectTtsPayload(cleanFrom, normTo, cleanText)
+                }
+            }
+            CloudVoiceProvider.MOCEAN -> {
+                targetUrl = normalizeMoceanEndpoint(req.url)
+                contentType = "application/x-www-form-urlencoded"
+                headers["Authorization"] = "Bearer $cleanSecret"
+                body = buildMoceanFormBody(cleanFrom, normTo, cleanText, cleanAudio, req.language)
+            }
             CloudVoiceProvider.TWILIO -> {
                 targetUrl = normalizeTwilioEndpoint(req.url, cleanId)
                 contentType = "application/x-www-form-urlencoded"
@@ -619,29 +804,54 @@ object VoiceProviders {
         vararg secrets: String
     ): ProviderCallResult {
         val root = try { MiniJson.parse(body) as? Map<*, *> } catch (_: Exception) { null }
-        if (code !in 200..299) {
+        val dataMap = root?.get("data") as? Map<*, *>
+        val call0 = (root?.get("calls") as? List<*>)?.firstOrNull() as? Map<*, *>
+        val topStatusNum = (root?.get("status") as? Number)?.toInt()
+        val call0StatusNum = (call0?.get("status") as? Number)?.toInt()
+        val explicitFail = (root?.get("success") == false) ||
+            (provider == CloudVoiceProvider.MOCEAN &&
+                ((topStatusNum != null && topStatusNum != 0) || (call0StatusNum != null && call0StatusNum != 0)))
+
+        if (code !in 200..299 || explicitFail) {
             val rawErr = listOfNotNull(
+                root?.get("err_msg")?.toString(),
+                call0?.get("err_msg")?.toString(),
                 root?.get("message")?.toString(),
                 root?.get("error")?.toString(),
                 root?.get("response_msg")?.toString(),
                 root?.get("detail")?.toString(),
+                dataMap?.get("message")?.toString(),
                 body.take(400)
             ).firstOrNull { it.isNotBlank() }.orEmpty()
             val safe = sanitizeSecrets(rawErr, *secrets).ifBlank { "HTTP $code ত্রুটি" }
             throw IllegalStateException("HTTP $code: $safe")
         }
         val callId = listOfNotNull(
+            call0?.get("call_uuid")?.toString(),
+            call0?.get("session_uuid")?.toString(),
+            root?.get("request_id")?.toString(),
+            root?.get("broadcast_id")?.toString(),
+            dataMap?.get("broadcast_id")?.toString(),
+            dataMap?.get("request_id")?.toString(),
+            dataMap?.get("id")?.toString(),
             root?.get("sid")?.toString(),
             root?.get("callId")?.toString(),
             root?.get("uuid")?.toString(),
             root?.get("id")?.toString(),
             root?.get("messageId")?.toString()
         ).firstOrNull { it.isNotBlank() }.orEmpty()
-        val statusName = root?.get("status")?.toString()
-            ?: root?.get("response_code")?.toString()
-            ?: "ACCEPTED"
+        val statusName = when {
+            call0StatusNum == 0 || topStatusNum == 0 -> "ACCEPTED"
+            else -> root?.get("status")?.toString()
+                ?: dataMap?.get("status")?.toString()
+                ?: root?.get("response_code")?.toString()
+                ?: "ACCEPTED"
+        }
         val desc = sanitizeSecrets(
-            root?.get("response_msg")?.toString() ?: "${provider.shortName} কল গ্রহণ করেছে",
+            root?.get("response_msg")?.toString()
+                ?: root?.get("message")?.toString()
+                ?: dataMap?.get("message")?.toString()
+                ?: "${provider.shortName} কল গ্রহণ করেছে",
             *secrets
         )
         return ProviderCallResult(

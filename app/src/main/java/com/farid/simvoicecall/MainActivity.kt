@@ -1660,18 +1660,6 @@ class MainActivity : Activity() {
         )
         providerHub.attachHubHeader()
 
-        providerHub = CloudProviderHub(
-            ctx = this,
-            handler = handler,
-            parent = subContents.getValue(SubPage.SERVER_MODE),
-            toast = { toast(it) },
-            confirm = { msg, yes -> confirm(msg, yes) },
-            getSelectedVoices = { getSelectedInfobipVoices() },
-            openVoiceTab = { stopInfobipPreview(); selectTab(1) },
-            onQueueUpdated = { refreshProgress(); refreshInfobipQueueStatus() }
-        )
-        providerHub.attachHubHeader()
-
         val infobipCard = cardVecIcon(
             subContents.getValue(SubPage.SERVER_MODE), R.drawable.ic_voice,
             "Infobip Voice API (ডিজিটাল টেস্ট কল)",

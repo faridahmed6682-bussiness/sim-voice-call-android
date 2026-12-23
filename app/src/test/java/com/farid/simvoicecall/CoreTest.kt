@@ -1297,4 +1297,162 @@ class CoreTest {
         assertTrue(errMsg.contains("HTTP 401"))
         assertTrue(!errMsg.contains("super-secret-xyz-123"))
     }
+
+    @Test
+    fun bangladeshLowCostProvidersIntegration() {
+        var lastUrl = ""
+        var lastCt = ""
+        var lastHeaders = emptyMap<String, String>()
+        var lastBody = ""
+
+        val okTransport = ProviderTransport { url, ct, headers, body ->
+            lastUrl = url
+            lastCt = ct
+            lastHeaders = headers
+            lastBody = body
+            when {
+                url.contains("awajdigital.com") -> ProviderHttpResp(
+                    202,
+                    """{"success":true,"data":{"broadcast_id":"awaj-901","status":"QUEUED"}}"""
+                )
+                url.contains("moceanapi.com") -> ProviderHttpResp(
+                    200,
+                    """{"calls":[{"status":0,"session_uuid":"sess-1","call_uuid":"mc-777","to":"8801712345678"}]}"""
+                )
+                else -> ProviderHttpResp(200, """{"request_id":"bd-cust-1","status":"OK"}""")
+            }
+        }
+
+        // 1a. AwajDigital audioFileUrl -> POST /api/broadcasts/direct with 01... local format
+        val awajAudio = VoiceProviders.sendCall(
+            ProviderRequest(
+                provider = CloudVoiceProvider.AWAJDIGITAL,
+                url = "https://api.awajdigital.com/api",
+                secret = "awaj-secret-token",
+                to = "+8801712345678",
+                audioFileUrl = "https://litterbox.catbox.moe/voice123.mp3"
+            ),
+            okTransport
+        )
+        assertTrue(awajAudio.ok)
+        assertEquals("awaj-901", awajAudio.callId)
+        assertEquals("https://api.awajdigital.com/api/broadcasts/direct", lastUrl)
+        assertEquals("application/json", lastCt)
+        assertEquals("Bearer awaj-secret-token", lastHeaders["Authorization"])
+        val awajAudioMap = MiniJson.parse(lastBody) as Map<*, *>
+        assertEquals(listOf("01712345678"), awajAudioMap["phoneNumbers"])
+        assertEquals(listOf("https://litterbox.catbox.moe/voice123.mp3"), awajAudioMap["voices"])
+
+        // 1b. AwajDigital Bangla TTS -> POST /api/broadcasts/direct-tts
+        val awajTts = VoiceProviders.sendCall(
+            ProviderRequest(
+                provider = CloudVoiceProvider.AWAJDIGITAL,
+                url = CloudVoiceProvider.AWAJDIGITAL.defaultUrl,
+                secret = "awaj-secret-token",
+                from = "09612000111",
+                to = "০১৮২২২২২২২২",
+                text = "আসসালামু আলাইকুম, অর্ডার কনফার্মেশন কল।"
+            ),
+            okTransport
+        )
+        assertTrue(awajTts.ok)
+        assertEquals("https://api.awajdigital.com/api/broadcasts/direct-tts", lastUrl)
+        val awajTtsMap = MiniJson.parse(lastBody) as Map<*, *>
+        assertEquals(listOf("01822222222"), awajTtsMap["to"])
+        assertEquals("09612000111", awajTtsMap["from"])
+        assertEquals("আসসালামু আলাইকুম, অর্ডার কনফার্মেশন কল।", awajTtsMap["text"])
+
+        // 1c. AwajDigital host pinning blocks non-awajdigital URLs
+        var awajHostBlocked = false
+        try {
+            VoiceProviders.sendCall(
+                ProviderRequest(
+                    provider = CloudVoiceProvider.AWAJDIGITAL,
+                    url = "https://evil.example.com/api",
+                    secret = "awaj-secret-token",
+                    to = "01712345678",
+                    text = "hello"
+                ),
+                okTransport
+            )
+        } catch (_: IllegalArgumentException) {
+            awajHostBlocked = true
+        }
+        assertTrue(awajHostBlocked)
+
+        // 2a. MoceanAPI play audioFileUrl + Bearer token + call_uuid parsing
+        val moceanPlay = VoiceProviders.sendCall(
+            ProviderRequest(
+                provider = CloudVoiceProvider.MOCEAN,
+                url = "https://rest.moceanapi.com",
+                secret = "mocean-bearer-tok",
+                to = "01712345678",
+                audioFileUrl = "https://litterbox.catbox.moe/m1.mp3"
+            ),
+            okTransport
+        )
+        assertTrue(moceanPlay.ok)
+        assertEquals("mc-777", moceanPlay.callId)
+        assertEquals("ACCEPTED", moceanPlay.statusName)
+        assertEquals("https://rest.moceanapi.com/rest/2/voice/dial", lastUrl)
+        assertEquals("application/x-www-form-urlencoded", lastCt)
+        assertEquals("Bearer mocean-bearer-tok", lastHeaders["Authorization"])
+        val decodedPlay = java.net.URLDecoder.decode(lastBody, "UTF-8")
+        assertTrue(decodedPlay.contains("mocean-to=8801712345678"))
+        assertTrue(decodedPlay.contains("\"action\":\"play\""))
+
+        // 2b. MoceanAPI say TTS
+        VoiceProviders.sendCall(
+            ProviderRequest(
+                provider = CloudVoiceProvider.MOCEAN,
+                url = CloudVoiceProvider.MOCEAN.defaultUrl,
+                secret = "mocean-bearer-tok",
+                to = "01933333333",
+                text = "আপনার পার্সেল রেডি",
+                language = "bn"
+            ),
+            okTransport
+        )
+        val decodedSay = java.net.URLDecoder.decode(lastBody, "UTF-8")
+        assertTrue(decodedSay.contains("\"action\":\"say\""))
+        assertTrue(decodedSay.contains("\"language\":\"bn-IN\""))
+
+        // 2c. MoceanAPI HTTP-200 error payload must throw & redact secret
+        var moceanErr = ""
+        try {
+            VoiceProviders.parseResponse(
+                CloudVoiceProvider.MOCEAN,
+                200,
+                """{"status":1,"err_msg":"Authorization failed for mocean-secret-999"}""",
+                "",
+                "mocean-secret-999"
+            )
+        } catch (e: IllegalStateException) {
+            moceanErr = e.message.orEmpty()
+        }
+        assertTrue(moceanErr.contains("Authorization failed"))
+        assertTrue(!moceanErr.contains("mocean-secret-999"))
+
+        // 3. Custom BD panel body preset expands {{to01}}, {{accountId}}, {{apiKey}} safely
+        val bdPreset = VoiceProviders.CUSTOM_PRESETS.first { it.id == "bd_panel_body" }
+        val custBdRes = VoiceProviders.sendCall(
+            ProviderRequest(
+                provider = CloudVoiceProvider.CUSTOM,
+                url = "https://panel.bdgateway.example.com/api/voice",
+                accountId = "shop_user_1",
+                secret = "bd-panel-key-77",
+                to = "8801712345678",
+                text = "হ্যালো বিডি",
+                customAuth = bdPreset.authType,
+                customJsonTemplate = bdPreset.template
+            ),
+            okTransport
+        )
+        assertTrue(custBdRes.ok)
+        assertEquals("bd-cust-1", custBdRes.callId)
+        val parsedBd = MiniJson.parse(lastBody) as Map<*, *>
+        assertEquals("01712345678", parsedBd["mobile"])
+        assertEquals("shop_user_1", parsedBd["userName"])
+        assertEquals("bd-panel-key-77", parsedBd["apiKey"])
+    }
 }

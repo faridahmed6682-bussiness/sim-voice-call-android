@@ -19,8 +19,8 @@ import java.io.File
 
 /**
  * ক্লাউড ভয়েস প্রোভাইডার হাব UI:
- * - উপরে ৭টি প্রোভাইডারের স্ক্রলযোগ্য চিপ সিলেক্টর (Infobip, Twilio, ClickSend, MessageBird, Sinch, Vonage, Custom REST)।
- * - প্রতিটি প্রোভাইডারের লাইভ ক্ষমতা ব্যাজ, ১-ট্যাপ ডিফল্ট URL, ক্লিপবোর্ড পেস্ট ও AES-GCM এনক্রিপ্টেড কী স্টোরেজ।
+ * - উপরে ৯টি প্রোভাইডারের স্ক্রলযোগ্য চিপ সিলেক্টর (Infobip, AwajDigital BD, MoceanAPI, Twilio, ClickSend, Bird, Sinch, Vonage, Custom BD)।
+ * - প্রতিটি চিপে লাইভ সেভ স্ট্যাটাস, বাংলাদেশি রেট ব্যাজ, ১-ট্যাপ ডিফল্ট URL, BD প্রিসেট ও AES-GCM এনক্রিপ্টেড কী স্টোরেজ।
  * - Infobip বেছে নিলে বিদ্যমান পূর্ণাঙ্গ `infobipCard` দেখায়; অন্য প্রোভাইডার বেছে নিলে একীভূত `altProviderCard` দেখায়।
  */
 class CloudProviderHub(
@@ -177,7 +177,57 @@ class CloudProviderHub(
         )
         mkLabel(
             altCustomBox,
-            "JSON বডি টেমপ্লেট ({{to}}, {{toPlus}}, {{from}}, {{name}}, {{text}}, {{language}}, {{audioFileUrl}}, {{bulkId}}):",
+            "১-ট্যাপ BD প্রিসেট বাছুন:",
+            12f,
+            UiKit.TEXT_MUTED
+        )
+        val presetScroll = HorizontalScrollView(ctx).apply {
+            isHorizontalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = UiKit.dp(ctx, 6) }
+        }
+        val presetRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+        presetScroll.addView(presetRow)
+        altCustomBox.addView(presetScroll)
+        for (preset in VoiceProviders.CUSTOM_PRESETS) {
+            val presetBtn = Button(ctx).apply {
+                text = preset.labelBn
+                textSize = 11.5f
+                isAllCaps = false
+                minHeight = UiKit.dp(ctx, 48)
+                setTextColor(UiKit.PRIMARY_SOFT_TEXT)
+                setPadding(UiKit.dp(ctx, 12), UiKit.dp(ctx, 6), UiKit.dp(ctx, 12), UiKit.dp(ctx, 6))
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = UiKit.dp(ctx, 14).toFloat()
+                    setColor(UiKit.PRIMARY_SOFT)
+                    setStroke(UiKit.dp(ctx, 1), UiKit.PRIMARY)
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { rightMargin = UiKit.dp(ctx, 6) }
+                setOnClickListener {
+                    altCustomTemplateField.setText(preset.template)
+                    currentCustomAuth = preset.authType
+                    syncingAuth = true
+                    altCustomAuthSpinner.setSelection(CustomAuthType.entries.indexOf(preset.authType).coerceAtLeast(0), false)
+                    syncingAuth = false
+                    altCustomHeaderField.setText(preset.headerName)
+                    Prefs.putString(ctx, Prefs.CUSTOM_JSON_TEMPLATE, preset.template)
+                    Prefs.putString(ctx, Prefs.CUSTOM_AUTH_TYPE, preset.authType.id)
+                    Prefs.putString(ctx, Prefs.CUSTOM_HEADER_NAME, preset.headerName)
+                    updateFieldVisibility()
+                    toast("${preset.labelBn} প্রিসেট বসেছে")
+                }
+            }
+            presetRow.addView(presetBtn)
+        }
+        mkLabel(
+            altCustomBox,
+            "JSON বডি টেমপ্লেট ({{to}}, {{to01}}, {{toPlus}}, {{from}}, {{name}}, {{text}}, {{audioFileUrl}}, {{accountId}}, {{apiKey}}, {{bulkId}}):",
             11.5f,
             UiKit.TEXT_MUTED
         )
@@ -186,11 +236,6 @@ class CloudProviderHub(
             Prefs.getString(ctx, Prefs.CUSTOM_JSON_TEMPLATE, VoiceProviders.DEFAULT_CUSTOM_TEMPLATE),
             multiline = true
         )
-        UiKit.button(ctx, altCustomBox, "↻ ডিফল্ট JSON টেমপ্লেট", UiKit.BtnStyle.OUTLINE) {
-            altCustomTemplateField.setText(VoiceProviders.DEFAULT_CUSTOM_TEMPLATE)
-            Prefs.putString(ctx, Prefs.CUSTOM_JSON_TEMPLATE, VoiceProviders.DEFAULT_CUSTOM_TEMPLATE)
-            toast("ডিফল্ট JSON টেমপ্লেট ফিরে এসেছে")
-        }
 
         altFromField = UiKit.field(ctx, altCard, "From নম্বর")
         altToField = UiKit.field(
@@ -329,24 +374,56 @@ class CloudProviderHub(
             val active = p == activeProvider
             val hasKey = SecureStore.hasProviderSecret(ctx, p.id)
             val dot = if (hasKey) "● " else ""
-            val chip = TextView(ctx).apply {
-                text = "$dot${p.shortName}"
-                textSize = 12.5f
-                typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-                setTextColor(if (active) UiKit.SURFACE else UiKit.TEXT_PRIMARY)
-                setPadding(UiKit.dp(ctx, 14), UiKit.dp(ctx, 8), UiKit.dp(ctx, 14), UiKit.dp(ctx, 8))
-                minimumHeight = UiKit.dp(ctx, 40)
+            val isBdLowCost = p == CloudVoiceProvider.AWAJDIGITAL || p == CloudVoiceProvider.MOCEAN
+            val chip = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
+                minimumHeight = UiKit.dp(ctx, 48)
+                setPadding(UiKit.dp(ctx, 13), UiKit.dp(ctx, 7), UiKit.dp(ctx, 13), UiKit.dp(ctx, 7))
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
-                    cornerRadius = UiKit.dp(ctx, 20).toFloat()
-                    setColor(if (active) UiKit.PRIMARY else UiKit.SURFACE_SUBTLE)
-                    setStroke(UiKit.dp(ctx, 1), if (active) UiKit.PRIMARY else UiKit.BORDER)
+                    cornerRadius = UiKit.dp(ctx, 18).toFloat()
+                    setColor(
+                        when {
+                            active -> UiKit.PRIMARY
+                            isBdLowCost -> UiKit.TEAL_SOFT
+                            else -> UiKit.SURFACE_SUBTLE
+                        }
+                    )
+                    setStroke(
+                        UiKit.dp(ctx, 1),
+                        when {
+                            active -> UiKit.PRIMARY
+                            isBdLowCost -> UiKit.TEAL
+                            else -> UiKit.BORDER
+                        }
+                    )
                 }
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
                 ).apply { rightMargin = UiKit.dp(ctx, 8) }
+
+                addView(TextView(ctx).apply {
+                    text = "$dot${p.shortName}"
+                    textSize = 12.5f
+                    typeface = if (active || isBdLowCost) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                    setTextColor(if (active) UiKit.SURFACE else UiKit.TEXT_PRIMARY)
+                    gravity = Gravity.CENTER
+                })
+                addView(TextView(ctx).apply {
+                    text = p.priceBadgeBn
+                    textSize = 10f
+                    setTextColor(
+                        when {
+                            active -> UiKit.PRIMARY_SOFT
+                            isBdLowCost -> UiKit.TEAL
+                            else -> UiKit.TEXT_MUTED
+                        }
+                    )
+                    gravity = Gravity.CENTER
+                })
+
                 setOnClickListener {
                     if (activeProvider == p) return@setOnClickListener
                     activeProvider = p
@@ -362,6 +439,7 @@ class CloudProviderHub(
         capabilityRow.removeAllViews()
         val p = activeProvider
         val badges = buildList {
+            add(p.priceBadgeBn to (p == CloudVoiceProvider.AWAJDIGITAL || p == CloudVoiceProvider.MOCEAN))
             add(p.authSummaryBn to false)
             if (p.supportsTts) add("TTS সমর্থিত" to true)
             if (p.supportsAudioUrl) {
@@ -423,7 +501,8 @@ class CloudProviderHub(
         val p = activeProvider
         val isCustom = p == CloudVoiceProvider.CUSTOM
         altCustomBox.visibility = if (isCustom) View.VISIBLE else View.GONE
-        val needId = p.needsAccountId || (isCustom && currentCustomAuth == CustomAuthType.BASIC)
+        val tplUsesAccount = isCustom && altCustomTemplateField.text.toString().contains("{{accountId}}")
+        val needId = p.needsAccountId || (isCustom && (currentCustomAuth == CustomAuthType.BASIC || tplUsesAccount))
         altAccountField.visibility = if (needId) View.VISIBLE else View.GONE
         altCustomHeaderField.visibility =
             if (isCustom && currentCustomAuth == CustomAuthType.X_API_KEY) View.VISIBLE else View.GONE

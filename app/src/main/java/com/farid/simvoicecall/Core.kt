@@ -39,6 +39,14 @@ object BdPhone {
     }
 
     fun isValid(raw: String?): Boolean = validate(raw) is PhoneResult.Ok
+
+    fun sameNumber(a: String?, b: String?): Boolean {
+        val da = (a ?: "").filter { it.isDigit() }
+        val db = (b ?: "").filter { it.isDigit() }
+        if (da.isEmpty() || db.isEmpty()) return false
+        if (da.length >= 10 && db.length >= 10) return da.takeLast(10) == db.takeLast(10)
+        return da == db
+    }
 }
 
 // ---------------------------------------------------------------- স্ক্রিপ্ট
@@ -1056,6 +1064,110 @@ object BackgroundCallLogic {
         if (isAutoOutgoing && screenOffAutoCallEnabled) return false
         if (bgModeEnabled && isUnlocked) return false
         return true
+    }
+}
+
+// ---------------------------------------------------------------- কল টাইমিং ও কণ্ঠ
+
+object CallTiming {
+    /** কল ধরার (STATE_ACTIVE) পর সালাম/ভয়েস শুরু করার বিরতি (১.৮–২.২ সেকেন্ডের মধ্যে ২.০ সেকেন্ড)। */
+    const val POST_ANSWER_GREETING_DELAY_MS: Long = 2_000L
+
+    fun remainingGreetingDelayMs(
+        activeAtMs: Long,
+        nowMs: Long,
+        delayMs: Long = POST_ANSWER_GREETING_DELAY_MS
+    ): Long {
+        if (activeAtMs <= 0L) return delayMs
+        val elapsed = (nowMs - activeAtMs).coerceAtLeast(0L)
+        return (delayMs - elapsed).coerceAtLeast(0L)
+    }
+}
+
+enum class VoiceGender { FEMALE, MALE }
+
+object VoiceGenderLogic {
+    fun fromPref(raw: String?): VoiceGender =
+        if (raw.equals("MALE", ignoreCase = true)) VoiceGender.MALE else VoiceGender.FEMALE
+
+    fun labelBn(gender: VoiceGender): String =
+        if (gender == VoiceGender.MALE) "ছেলে কণ্ঠ" else "মেয়ে কণ্ঠ"
+
+    fun shortLabelBn(gender: VoiceGender): String =
+        if (gender == VoiceGender.MALE) "ছেলে" else "মেয়ে"
+
+    fun detectDeviceVoiceGender(voiceName: String, features: Set<String> = emptySet()): VoiceGender? {
+        val lowerName = voiceName.lowercase()
+        val lowerFeatures = features.map { it.lowercase() }
+        if (lowerFeatures.any { it.contains("female") } ||
+            Regex("(^|[^a-z])female([^a-z]|$)").containsMatchIn(lowerName) ||
+            lowerName.endsWith("-f")) {
+            return VoiceGender.FEMALE
+        }
+        if (lowerFeatures.any { it.contains("male") } ||
+            Regex("(^|[^a-z])male([^a-z]|$)").containsMatchIn(lowerName) ||
+            lowerName.endsWith("-m")) {
+            return VoiceGender.MALE
+        }
+        return when {
+            lowerName.contains("-ban-") || lowerName.contains("-ene-") || lowerName.contains("-bnf-") ->
+                VoiceGender.FEMALE
+            lowerName.contains("-baa-") || lowerName.contains("-bab-") ||
+                lowerName.contains("-bnd-") || lowerName.contains("-bng-") ->
+                VoiceGender.MALE
+            else -> null
+        }
+    }
+
+    /**
+     * ফোনে আলাদা ছেলে/মেয়ে ভয়েস না থাকলে পিচ সামঞ্জস্য করে ছেলে ও মেয়ে কণ্ঠ স্পষ্ট করে।
+     */
+    fun effectivePitch(
+        basePitch: Float,
+        target: VoiceGender,
+        detectedDeviceGender: VoiceGender?
+    ): Float {
+        val clean = basePitch.coerceIn(0.65f, 1.45f)
+        if (detectedDeviceGender == target) return clean
+        return when (target) {
+            VoiceGender.FEMALE -> when (detectedDeviceGender) {
+                VoiceGender.MALE -> (clean * 1.24f).coerceIn(0.80f, 1.40f)
+                else -> (clean * 1.05f).coerceIn(0.80f, 1.35f)
+            }
+            VoiceGender.MALE -> (clean * 0.78f).coerceIn(0.65f, 1.10f)
+        }
+    }
+}
+
+object GeminiVoiceCatalog {
+    data class VoiceSpec(val name: String, val gender: VoiceGender, val styleBn: String)
+
+    val ALL: List<VoiceSpec> = listOf(
+        VoiceSpec("Kore", VoiceGender.FEMALE, "পরিষ্কার ও শান্ত"),
+        VoiceSpec("Puck", VoiceGender.MALE, "প্রাণবন্ত ও দ্রুত"),
+        VoiceSpec("Aoede", VoiceGender.FEMALE, "উষ্ণ ও স্বাভাবিক"),
+        VoiceSpec("Charon", VoiceGender.MALE, "গম্ভীর ও স্পষ্ট"),
+        VoiceSpec("Leda", VoiceGender.FEMALE, "মিষ্টি ও ভদ্র"),
+        VoiceSpec("Fenrir", VoiceGender.MALE, "দৃঢ় ও প্রফেশনাল"),
+        VoiceSpec("Zephyr", VoiceGender.FEMALE, "উজ্জ্বল"),
+        VoiceSpec("Orus", VoiceGender.MALE, "শান্ত ও ভদ্র"),
+        VoiceSpec("Callirrhoe", VoiceGender.FEMALE, "সাবলীল")
+    )
+
+    fun genderOf(name: String): VoiceGender =
+        ALL.firstOrNull { it.name.equals(name.trim(), ignoreCase = true) }?.gender ?: VoiceGender.FEMALE
+
+    fun displayLabel(name: String): String {
+        val spec = ALL.firstOrNull { it.name.equals(name.trim(), ignoreCase = true) }
+            ?: return name
+        val tag = if (spec.gender == VoiceGender.MALE) "👨 ছেলে কণ্ঠ" else "👩 মেয়ে কণ্ঠ"
+        return "${spec.name} · $tag (${spec.styleBn})"
+    }
+
+    fun resolveVoiceForGender(savedVoice: String, target: VoiceGender): String {
+        val existing = ALL.firstOrNull { it.name.equals(savedVoice.trim(), ignoreCase = true) }
+        if (existing != null && existing.gender == target) return existing.name
+        return if (target == VoiceGender.MALE) "Puck" else "Kore"
     }
 }
 

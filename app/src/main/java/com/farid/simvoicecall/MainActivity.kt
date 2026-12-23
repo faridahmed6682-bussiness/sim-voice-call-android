@@ -131,6 +131,7 @@ class MainActivity : Activity() {
     private lateinit var geminiTopicField: EditText
     private lateinit var geminiTextModelSpinner: Spinner
     private lateinit var geminiTtsModelSpinner: Spinner
+    private lateinit var geminiVoiceSpinner: Spinner
     private lateinit var aiGreetingField: EditText
     private lateinit var aiPromptField: EditText
     private lateinit var aiDelayField: EditText
@@ -156,6 +157,8 @@ class MainActivity : Activity() {
     private var geminiTextModels: List<String> = GeminiClient.FALLBACK_TEXT_MODELS
     private var geminiTtsModels: List<String> = GeminiClient.FALLBACK_TTS_MODELS
     private var simHandles: List<Pair<android.telecom.PhoneAccountHandle, String>> = emptyList()
+    private val voiceGenderRefreshers = ArrayList<() -> Unit>()
+    private var syncingGeminiVoiceSpinner = false
 
     private var recorder: MediaRecorder? = null
     private var recordingFile: File? = null
@@ -253,6 +256,95 @@ class MainActivity : Activity() {
     private fun spinner(parent: LinearLayout, items: List<String>, selected: Int,
                         onSelect: (Int) -> Unit): Spinner =
         UiKit.spinner(this, parent, items, selected, onSelect)
+
+    private fun genderPicker(
+        parent: LinearLayout,
+        title: String,
+        prefKey: String,
+        onChanged: (VoiceGender) -> Unit = {}
+    ) {
+        label(parent, title, 13f, UiKit.TEXT_MUTED)
+        val row = UiKit.flowRow(this, parent)
+        fun rebuild() {
+            row.removeAllViews()
+            val cur = VoiceGenderLogic.fromPref(Prefs.getString(this, prefKey, "FEMALE"))
+            listOf(
+                VoiceGender.FEMALE to "👩 মেয়ে কণ্ঠ",
+                VoiceGender.MALE to "👨 ছেলে কণ্ঠ"
+            ).forEach { (g, labelTxt) ->
+                row.addView(UiKit.filterChip(this, labelTxt, cur == g) {
+                    Prefs.putString(this, prefKey, g.name)
+                    onChanged(g)
+                    voiceGenderRefreshers.forEach { it() }
+                    updateActiveVoiceBadge()
+                }.apply {
+                    minHeight = dp(48)
+                })
+            }
+        }
+        voiceGenderRefreshers.add(::rebuild)
+        rebuild()
+    }
+
+    private fun syncGeminiVoiceToGender(g: VoiceGender) {
+        val current = Prefs.getString(this, Prefs.GEMINI_VOICE, "Kore")
+        val targetVoice = GeminiVoiceCatalog.resolveVoiceForGender(current, g)
+        Prefs.putString(this, Prefs.GEMINI_VOICE, targetVoice)
+        if (::geminiVoiceSpinner.isInitialized) {
+            val idx = GeminiClient.TTS_VOICES.indexOf(targetVoice).coerceAtLeast(0)
+            if (geminiVoiceSpinner.selectedItemPosition != idx) {
+                syncingGeminiVoiceSpinner = true
+                geminiVoiceSpinner.setSelection(idx)
+            }
+        }
+    }
+
+    private fun previewIncomingAiVoice() {
+        if (CallEngine.busy || VoicePlayer.callPlaying) {
+            toast("কল চলছে — preview এখন বাজানো যাবে না")
+            return
+        }
+        val inGender = VoiceGenderLogic.fromPref(
+            Prefs.getString(this, Prefs.INCOMING_VOICE_GENDER, "FEMALE")
+        )
+        val greet = Prefs.getString(this, Prefs.AI_GREETING, GeminiClient.DEFAULT_INCOMING_GREETING)
+            .ifBlank { GeminiClient.DEFAULT_INCOMING_GREETING }
+        val mode = Prefs.getString(this, Prefs.AI_VOICE_MODE, "DEVICE_TTS")
+        if (mode == "GEMINI_TTS" && GeminiKeyPoolStore.hasAnyEnabledKey(this)) {
+            val ttsModel = Prefs.getString(this, Prefs.GEMINI_TTS_MODEL, GeminiClient.FALLBACK_TTS_MODELS[0])
+            val voiceName = GeminiVoiceCatalog.resolveVoiceForGender(
+                Prefs.getString(this, Prefs.GEMINI_VOICE, "Kore"), inGender
+            )
+            toast("Gemini ইনকামিং (${VoiceGenderLogic.labelBn(inGender)} · $voiceName) তৈরি হচ্ছে…")
+            Thread {
+                val f = File(cacheDir, "ai_prev_${System.currentTimeMillis()}.wav")
+                try {
+                    GeminiClient.synthesizeTtsWithFailover(this, ttsModel, greet, voiceName, f)
+                    handler.post {
+                        VoicePlayer.playPreview(this, VoiceSource.Rec(f, "AI Preview"), true,
+                            done = { try { f.delete() } catch (_: Exception) {} },
+                            error = {
+                                try { f.delete() } catch (_: Exception) {}
+                                VoicePlayer.playPreview(this, VoiceSource.Tts(greet), true,
+                                    done = {}, error = { msg -> toast(msg) }, gender = inGender)
+                            })
+                    }
+                } catch (_: Exception) {
+                    try { f.delete() } catch (_: Exception) {}
+                    handler.post {
+                        VoicePlayer.playPreview(this, VoiceSource.Tts(greet), true,
+                            done = {}, error = { msg -> toast(msg) }, gender = inGender)
+                    }
+                }
+            }.start()
+            return
+        }
+        toast("ইনকামিং (${VoiceGenderLogic.labelBn(inGender)}) শোনানো হচ্ছে…")
+        VoicePlayer.playPreview(this, VoiceSource.Tts(greet), true,
+            done = { toast("প্রিভিউ শেষ") },
+            error = { toast(it) },
+            gender = inGender)
+    }
 
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
 
@@ -705,6 +797,7 @@ class MainActivity : Activity() {
         manualPhone = field(quickCard, "মোবাইল নম্বর (01XXXXXXXXX)")
         manualPhone.inputType = InputType.TYPE_CLASS_PHONE
         manualMessage = field(quickCard, "মেসেজ", Scripts.DEFAULT_MANUAL, multiline = true)
+        genderPicker(quickCard, "আউটগোয়িং কণ্ঠ (মেয়ে / ছেলে):", Prefs.OUTGOING_VOICE_GENDER)
         val qRow1 = UiKit.buttonRow(this, quickCard)
         btn(qRow1, "▶ প্রিভিউ শুনুন", UiKit.BtnStyle.TONAL, weight = 1f) {
             previewVoice(manualMessage.text.toString())
@@ -791,6 +884,7 @@ class MainActivity : Activity() {
         }
         voiceModeCard.addView(sourceGroup)
         UiKit.divider(this, voiceModeCard)
+        genderPicker(voiceModeCard, "আউটগোয়িং ও বাল্ক কল কণ্ঠ (মেয়ে / ছেলে):", Prefs.OUTGOING_VOICE_GENDER)
         label(voiceModeCard, "হাইব্রিড শুরুর লাইভ TTS সম্ভাষণ ({greeting} ও {name}):", 13f, UiKit.TEXT_MUTED)
         hybridGreetingField = field(voiceModeCard, "{greeting} {name}।",
             Prefs.getString(this, Prefs.HYBRID_GREETING, "{greeting} {name}।"))
@@ -828,11 +922,12 @@ class MainActivity : Activity() {
         val studioCard = cardIcon(
             tabVoice, "✨",
             "লাইভ বাংলা TTS ও AI ভয়েস স্টুডিও",
-            "স্বয়ংক্রিয় উচ্চারণ, স্বাভাবিক বিরতি, গতি ও পিচ ঠিক করে প্রিভিউ শুনুন বা WAV হিসেবে সেভ করুন।",
+            "মেয়ে ও ছেলে ২ ধরনের কণ্ঠই এখানে প্রিভিউ ও WAV হিসেবে সেভ করা যায়।",
             UiKit.INFO_BG, UiKit.INFO_TEXT
         )
         studioText = field(studioCard, "বাংলা/English লেখা", Scripts.DEFAULT_MANUAL, multiline = true)
-        label(studioCard, "TTS ভয়েস:", 13f, UiKit.TEXT_MUTED)
+        genderPicker(studioCard, "স্টুডিও কণ্ঠের ধরন (মেয়ে / ছেলে):", Prefs.OUTGOING_VOICE_GENDER)
+        label(studioCard, "TTS ভয়েস (ডিফল্টে অটো মেয়ে/ছেলে বাছাই):", 13f, UiKit.TEXT_MUTED)
         voiceSpinner = spinner(studioCard, listOf("ডিফল্ট বাংলা ভয়েস"), 0) { pos ->
             val voices = VoicePlayer.listVoices()
             if (pos == 0) Prefs.putString(this, Prefs.TTS_VOICE, "")
@@ -1431,11 +1526,24 @@ class MainActivity : Activity() {
         geminiTtsModelSpinner = spinner(geminiCard, geminiTtsModels, 0) { pos ->
             geminiTtsModels.getOrNull(pos)?.let { Prefs.putString(this, Prefs.GEMINI_TTS_MODEL, it) }
         }
-        label(geminiCard, "Gemini TTS ভয়েস:", 13f, UiKit.TEXT_MUTED)
-        spinner(geminiCard, GeminiClient.TTS_VOICES,
+        label(geminiCard, "Gemini TTS ভয়েস (মেয়ে ও ছেলে কণ্ঠ):", 13f, UiKit.TEXT_MUTED)
+        val geminiVoiceLabels = GeminiClient.TTS_VOICES.map { GeminiVoiceCatalog.displayLabel(it) }
+        geminiVoiceSpinner = spinner(geminiCard, geminiVoiceLabels,
             GeminiClient.TTS_VOICES.indexOf(
                 Prefs.getString(this, Prefs.GEMINI_VOICE, "Kore")).coerceAtLeast(0)) { pos ->
-            Prefs.putString(this, Prefs.GEMINI_VOICE, GeminiClient.TTS_VOICES[pos])
+            val chosen = GeminiClient.TTS_VOICES[pos]
+            Prefs.putString(this, Prefs.GEMINI_VOICE, chosen)
+            if (syncingGeminiVoiceSpinner) {
+                syncingGeminiVoiceSpinner = false
+            } else {
+                val g = GeminiVoiceCatalog.genderOf(chosen)
+                Prefs.putString(this, Prefs.INCOMING_VOICE_GENDER, g.name)
+                voiceGenderRefreshers.forEach { it() }
+                updateActiveVoiceBadge()
+            }
+        }
+        genderPicker(geminiCard, "দ্রুত কণ্ঠ বাছাই (মেয়ে / ছেলে):", Prefs.INCOMING_VOICE_GENDER) { g ->
+            syncGeminiVoiceToGender(g)
         }
         geminiTopicField = field(geminiCard, "স্ক্রিপ্টের বিষয় (যেমন: ঈদের অফার)")
         val gActRow = UiKit.buttonRow(this, geminiCard)
@@ -1527,6 +1635,12 @@ class MainActivity : Activity() {
                 (!SecureStore.hasElevenKey(this) || Prefs.getString(this, Prefs.ELEVEN_VOICE_ID, "").isBlank())) {
                 toast("ElevenLabs কণ্ঠ চালু করতে 'ভয়েস' ট্যাবে API key ও Voice ID সেভ করুন")
             }
+        }
+        genderPicker(aiIncomingCard, "ইনকামিং AI কণ্ঠ (মেয়ে / ছেলে):", Prefs.INCOMING_VOICE_GENDER) { g ->
+            syncGeminiVoiceToGender(g)
+        }
+        btn(aiIncomingCard, "▶ ইনকামিং AI কণ্ঠ প্রিভিউ শুনুন", UiKit.BtnStyle.TONAL) {
+            previewIncomingAiVoice()
         }
         label(aiIncomingCard, "কল ধরেই যে স্বাগত কথা বলবে:", 13f, UiKit.TEXT_MUTED)
         aiGreetingField = field(
@@ -2193,29 +2307,35 @@ class MainActivity : Activity() {
     }
 
     private fun updateActiveVoiceBadge() {
+        val outGender = VoiceGenderLogic.shortLabelBn(
+            VoiceGenderLogic.fromPref(Prefs.getString(this, Prefs.OUTGOING_VOICE_GENDER, "FEMALE"))
+        )
+        val inGender = VoiceGenderLogic.shortLabelBn(
+            VoiceGenderLogic.fromPref(Prefs.getString(this, Prefs.INCOMING_VOICE_GENDER, "FEMALE"))
+        )
         val outLabel = when (Prefs.getString(this, Prefs.VOICE_SOURCE, "TTS")) {
-            "REC" -> Recordings.selected(this)?.name?.take(18)?.let { "রেকর্ড: $it" } ?: "রেকর্ডিং"
+            "REC" -> Recordings.selected(this)?.name?.take(16)?.let { "রেকর্ড: $it" } ?: "রেকর্ডিং"
             "AI" -> {
                 val sel = Recordings.selected(this)
                 when (sel?.source) {
-                    "elevenlabs" -> "ক্লোন AI: ${sel.name.take(14)}"
-                    "gemini-tts" -> "Gemini: ${sel.name.take(14)}"
+                    "elevenlabs" -> "ক্লোন: ${sel.name.take(12)}"
+                    "gemini-tts" -> "Gemini: ${sel.name.take(12)}"
                     else -> "AI ভয়েস"
                 }
             }
-            "HYBRID" -> "হাইব্রিড (TTS + রেকর্ড)"
-            else -> "বাংলা TTS"
+            "HYBRID" -> "হাইব্রিড ($outGender)"
+            else -> "বাংলা TTS ($outGender)"
         }
         val aiLabel = when (Prefs.getString(this, Prefs.AI_VOICE_MODE, "DEVICE_TTS")) {
-            "GEMINI_TTS" -> "Gemini ভয়েস"
-            "ELEVENLABS" -> "ElevenLabs ক্লোন"
-            else -> "ফোনের TTS"
+            "GEMINI_TTS" -> "Gemini ($inGender)"
+            "ELEVENLABS" -> "ElevenLabs"
+            else -> "ফোনের TTS ($inGender)"
         }
         if (::activeVoicePill.isInitialized) {
-            activeVoicePill.text = "♪ সক্রিয়: $outLabel  ·  AI: $aiLabel   ›"
+            activeVoicePill.text = "♪ আউট: $outLabel  ·  ইনকামিং AI: $aiLabel   ›"
         }
         if (::drawerVoiceSub.isInitialized) {
-            drawerVoiceSub.text = "সক্রিয়: $outLabel · AI: $aiLabel"
+            drawerVoiceSub.text = "আউট: $outLabel · AI: $aiLabel"
         }
     }
 

@@ -102,13 +102,6 @@ class SimInCallService : InCallService() {
         val intent = Intent(this, InCallActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         }
-        val pending = PendingIntent.getActivity(
-            this, 0, intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        val answerPending = actionPendingIntent(ACTION_ANSWER, 1)
-        val hangupPending = actionPendingIntent(ACTION_HANGUP, 2)
-
         val bgMode = Prefs.getBool(this, Prefs.BACKGROUND_CALL_MODE, false)
         val screenOffAuto = Prefs.getBool(this, Prefs.SCREEN_OFF_AUTO_CALL, false)
         val isAutoOutgoing = !ringing && CallEngine.isSessionCall(call)
@@ -130,25 +123,79 @@ class SimInCallService : InCallService() {
             try { startActivity(intent) } catch (_: Exception) {}
         }
 
+        val title = when {
+            ringing && !launchFullScreen -> "ইনকামিং কল (ব্যাকগ্রাউন্ড)"
+            ringing -> "ইনকামিং কল"
+            call.state == Call.STATE_ACTIVE && isAutoOutgoing -> "উত্তর পেয়েছে — সালাম ও ভয়েস চলছে"
+            call.state == Call.STATE_ACTIVE -> "কথা চলছে"
+            isAutoOutgoing && !isUnlocked && !launchFullScreen -> "অটো কল চলছে (স্ক্রিন বন্ধ)"
+            isAutoOutgoing && !launchFullScreen -> "অটো কল চলছে (ব্যাকগ্রাউন্ড)"
+            !launchFullScreen -> "কল চলছে (ব্যাকগ্রাউন্ড)"
+            else -> "কল চলছে"
+        }
+        postCallNotification(
+            number = number,
+            title = title,
+            ringing = ringing,
+            allowFullScreen = ringing && launchFullScreen,
+            onlyAlertOnce = false
+        )
+    }
+
+    /** কল ধরা (STATE_ACTIVE) বা কল কাটার (STATE_DISCONNECTED) সাথে সাথেই নোটিফিকেশন আপডেট করে। */
+    fun onCallStateUpdated(call: Call, state: Int) {
         val nm = getSystemService(NotificationManager::class.java) ?: return
+        if (state == Call.STATE_DISCONNECTED) {
+            nm.cancel(NOTIF_ID)
+            return
+        }
+        if (state == Call.STATE_ACTIVE) {
+            if (IncomingAiAgent.active) return
+            val number = call.details?.handle?.schemeSpecificPart ?: "অজানা নম্বর"
+            val isAutoOutgoing = CallEngine.isSessionCall(call)
+            val title = if (isAutoOutgoing) {
+                "উত্তর পেয়েছে — সালাম ও ভয়েস চলছে"
+            } else {
+                "উত্তর পেয়েছে — কথা চলছে"
+            }
+            postCallNotification(
+                number = number,
+                title = title,
+                ringing = false,
+                allowFullScreen = false,
+                onlyAlertOnce = true
+            )
+        }
+    }
+
+    private fun postCallNotification(
+        number: String,
+        title: String,
+        ringing: Boolean,
+        allowFullScreen: Boolean,
+        onlyAlertOnce: Boolean
+    ) {
+        val nm = getSystemService(NotificationManager::class.java) ?: return
+        val intent = Intent(this, InCallActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        }
+        val pending = PendingIntent.getActivity(
+            this, 0, intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val answerPending = actionPendingIntent(ACTION_ANSWER, 1)
+        val hangupPending = actionPendingIntent(ACTION_HANGUP, 2)
+
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL, "কল", NotificationManager.IMPORTANCE_HIGH)
         )
         val builder = Notification.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.sym_call_outgoing)
-            .setContentTitle(
-                when {
-                    ringing && !launchFullScreen -> "ইনকামিং কল (ব্যাকগ্রাউন্ড)"
-                    ringing -> "ইনকামিং কল"
-                    isAutoOutgoing && !isUnlocked && !launchFullScreen -> "অটো কল চলছে (স্ক্রিন বন্ধ)"
-                    isAutoOutgoing && !launchFullScreen -> "অটো কল চলছে (ব্যাকগ্রাউন্ড)"
-                    !launchFullScreen -> "কল চলছে (ব্যাকগ্রাউন্ড)"
-                    else -> "কল চলছে"
-                }
-            )
+            .setContentTitle(title)
             .setContentText(number)
             .setCategory(Notification.CATEGORY_CALL)
             .setOngoing(true)
+            .setOnlyAlertOnce(onlyAlertOnce)
             .setContentIntent(pending)
         if (Build.VERSION.SDK_INT >= 31) {
             val person = Person.Builder().setName(number).setImportant(true).build()
@@ -166,7 +213,7 @@ class SimInCallService : InCallService() {
                 Notification.Action.Builder(null, if (ringing) "কাটুন" else "শেষ করুন", hangupPending).build()
             )
         }
-        if (ringing && launchFullScreen) {
+        if (allowFullScreen) {
             val canFullScreen = Build.VERSION.SDK_INT < 34 || nm.canUseFullScreenIntent()
             if (canFullScreen) builder.setFullScreenIntent(pending, true)
         }

@@ -66,6 +66,7 @@ object CallEngine {
 
     private val calls = ArrayList<Call>()
     private val callbacks = HashMap<Call, Call.Callback>()
+    private val callActiveAtMs = HashMap<Call, Long>()
     private var boundCall: Call? = null
     private var sessionId = 0L
     private var expectedDigits = ""
@@ -86,6 +87,7 @@ object CallEngine {
     private var noAnswerRunnable: Runnable? = null
     private var maxRunnable: Runnable? = null
     private var timerRunnable: Runnable? = null
+    private var voiceRunnable: Runnable? = null
     private var hangupTimeoutRunnable: Runnable? = null
     private var hangupRetryRunnable: Runnable? = null
 
@@ -105,6 +107,8 @@ object CallEngine {
 
     fun isSessionCall(call: Call?): Boolean = call != null && call === boundCall
 
+    fun activeAtMs(call: Call?): Long = if (call == null) 0L else (callActiveAtMs[call] ?: 0L)
+
     fun isDefaultDialer(ctx: Context): Boolean {
         val tm = ctx.getSystemService(TelecomManager::class.java) ?: return false
         return tm.defaultDialerPackage == ctx.packageName
@@ -113,10 +117,8 @@ object CallEngine {
     private fun digits(s: String?): String = (s ?: "").filter { it.isDigit() }
 
     private fun numberMatches(call: Call): Boolean {
-        val handle = digits(call.details?.handle?.schemeSpecificPart)
-        if (handle.isEmpty() || expectedDigits.isEmpty()) return false
-        // +8801..., 8801..., 01... — শেষ ১১ ডিজিট মিললেই হবে
-        return handle.takeLast(11) == expectedDigits.takeLast(11)
+        val handle = call.details?.handle?.schemeSpecificPart
+        return BdPhone.sameNumber(handle, expectedDigits)
     }
 
     private fun isIncoming(call: Call): Boolean {
@@ -341,24 +343,35 @@ object CallEngine {
 
     // ------------------------------------------------ InCallService থেকে
 
+    private fun tryBindSessionCall(call: Call): Boolean {
+        if (!busy || boundCall != null || isIncoming(call) || !numberMatches(call)) return false
+        boundCall = call
+        sawOffhook = true
+        timerMode = false
+        appCtx?.let { AppLog.add(it, "Session কল bind হয়েছে (নম্বর মিলেছে)") }
+        if (call.state == Call.STATE_ACTIVE && !answered) {
+            appCtx?.let { onAnswered(it) }
+        }
+        return true
+    }
+
     fun attachCall(call: Call) {
         if (!calls.contains(call)) calls.add(call)
         val cb = object : Call.Callback() {
             override fun onStateChanged(c: Call, state: Int) {
                 handler.post { onCallState(c, state) }
             }
+            override fun onDetailsChanged(c: Call, details: Call.Details) {
+                handler.post {
+                    tryBindSessionCall(c)
+                    notifyListeners()
+                }
+            }
         }
         callbacks[call] = cb
         try { call.registerCallback(cb) } catch (e: Exception) {}
         // Session bind: শুধু outgoing + নম্বর মিললে। Incoming কখনো bind নয়।
-        if (busy && boundCall == null && !isIncoming(call) && numberMatches(call)) {
-            boundCall = call
-            sawOffhook = true
-            appCtx?.let { AppLog.add(it, "Session কল bind হয়েছে (নম্বর মিলেছে)") }
-            if (call.state == Call.STATE_ACTIVE && !answered) {
-                appCtx?.let { onAnswered(it) }
-            }
-        } else if (isIncoming(call)) {
+        if (!tryBindSessionCall(call) && isIncoming(call)) {
             appCtx?.let { ctx ->
                 AppLog.add(ctx, "Incoming কল — bulk session থেকে আলাদা")
                 IncomingAiAgent.onIncomingCallAdded(ctx, call)
@@ -377,6 +390,7 @@ object CallEngine {
         callbacks.remove(call)?.let {
             try { call.unregisterCallback(it) } catch (e: Exception) {}
         }
+        callActiveAtMs.remove(call)
         calls.remove(call)
         IncomingAiAgent.onCallDetached(call)
         if (boundCall === call) {
@@ -395,6 +409,11 @@ object CallEngine {
     }
 
     private fun onCallState(call: Call, state: Int) {
+        tryBindSessionCall(call)
+        if (state == Call.STATE_ACTIVE && !callActiveAtMs.containsKey(call)) {
+            callActiveAtMs[call] = System.currentTimeMillis()
+        }
+        try { inCallService?.onCallStateUpdated(call, state) } catch (_: Exception) {}
         notifyListeners()
         IncomingAiAgent.onCallStateChanged(call, state)
         if (call !== boundCall) return  // অন্য/incoming কল session-কে ছোঁবে না
@@ -402,6 +421,7 @@ object CallEngine {
         when (state) {
             Call.STATE_ACTIVE -> if (busy && !answered) onAnswered(ctx)
             Call.STATE_DISCONNECTED -> {
+                VoicePlayer.stop()
                 if (!finished) {
                     val dc = call.details?.disconnectCause
                     val cause = dc?.code
@@ -473,6 +493,8 @@ object CallEngine {
         if (finished || voiceStarted) return
         answered = true
         answeredAtMs = System.currentTimeMillis()
+        noAnswerRunnable?.let { handler.removeCallbacks(it) }; noAnswerRunnable = null
+        timerRunnable?.let { handler.removeCallbacks(it) }; timerRunnable = null
         startVoice(ctx, assumedAnswer = false)
     }
 
@@ -485,16 +507,19 @@ object CallEngine {
     private fun startVoice(ctx: Context, assumedAnswer: Boolean) {
         voiceStarted = true
         setStatus(if (assumedAnswer) "টাইমার মোডে ভয়েস বাজছে (উত্তর নিশ্চিত নয়)…"
-                  else "উত্তর পাওয়া গেছে, ভয়েস বাজছে…")
+                  else "উত্তর পাওয়া গেছে — ২ সেকেন্ড পর সালাম শুরু হচ্ছে…")
         AppLog.add(ctx, if (assumedAnswer)
             "টাইমার মোড: ১২ সেকেন্ড পর ভয়েস (ফলাফল UNKNOWN, ফলো-আপ হবে)"
-            else "উত্তর পাওয়া গেছে (STATE_ACTIVE)")
+            else "উত্তর পাওয়া গেছে (STATE_ACTIVE) — ২ সেকেন্ড পর সালাম শুরু")
         assertSpeaker(ctx)
         raiseMediaVolume(ctx)
         val s = session ?: return
         val mySession = sessionId
-        handler.postDelayed({
-            if (finished || mySession != sessionId) return@postDelayed
+        voiceRunnable?.let { handler.removeCallbacks(it) }
+        voiceRunnable = Runnable {
+            voiceRunnable = null
+            if (finished || mySession != sessionId) return@Runnable
+            if (answered) setStatus("উত্তর পাওয়া গেছে — সালাম ও ভয়েস বাজছে…")
             assertSpeaker(ctx)
             VoicePlayer.play(ctx, s.voice, s.repeat.coerceIn(1, 2), s.boost,
                 done = {
@@ -514,7 +539,7 @@ object CallEngine {
                     AppLog.add(ctx, "ভয়েস সমস্যা: $msg")
                     hangupAndFinish(CallResult.FAILED, msg)
                 })
-        }, 700)
+        }.also { handler.postDelayed(it, CallTiming.POST_ANSWER_GREETING_DELAY_MS) }
     }
 
     fun assertSpeaker(ctx: Context) {
@@ -641,6 +666,7 @@ object CallEngine {
         if (pendingResult != null) return
         pendingResult = result
         pendingNote = note
+        voiceRunnable?.let { handler.removeCallbacks(it) }; voiceRunnable = null
         VoicePlayer.stop()
         val call = boundCall
         if (call == null || call.state == Call.STATE_DISCONNECTED) {
@@ -709,9 +735,15 @@ object CallEngine {
         val s = session
         session = null
         pendingResult = null
-        listOf(noAnswerRunnable, maxRunnable, timerRunnable,
+        listOf(noAnswerRunnable, maxRunnable, timerRunnable, voiceRunnable,
             hangupTimeoutRunnable, hangupRetryRunnable)
             .forEach { it?.let { r -> handler.removeCallbacks(r) } }
+        noAnswerRunnable = null
+        maxRunnable = null
+        timerRunnable = null
+        voiceRunnable = null
+        hangupTimeoutRunnable = null
+        hangupRetryRunnable = null
         VoicePlayer.stop()
         appCtx?.let {
             restoreMediaVolume(it)

@@ -39,6 +39,7 @@ object VoicePlayer {
     private var currentSource: VoiceSource? = null
     private var pendingHybridFile: File? = null
     private var boostOn = false
+    private var activeGender: VoiceGender = VoiceGender.FEMALE
     @Volatile var playing = false
         private set
     /** কল চলাকালীন ভয়েস বাজছে কিনা — preview তখন বন্ধ থাকবে। */
@@ -139,12 +140,10 @@ object VoicePlayer {
         return try {
             (t.voices ?: emptySet()).map { v ->
                 val features = v.features ?: emptySet()
-                val gender = when {
-                    features.any { it.contains("female", true) } -> "মহিলা"
-                    features.any { it.contains("male", true) } -> "পুরুষ"
-                    v.name.contains("female", true) -> "মহিলা"
-                    v.name.contains("male", true) -> "পুরুষ"
-                    else -> "জানা নেই"
+                val gender = when (VoiceGenderLogic.detectDeviceVoiceGender(v.name, features)) {
+                    VoiceGender.FEMALE -> "মেয়ে কণ্ঠ"
+                    VoiceGender.MALE -> "ছেলে কণ্ঠ"
+                    null -> "ডিফল্ট"
                 }
                 VoiceInfo(
                     name = v.name,
@@ -157,25 +156,52 @@ object VoicePlayer {
         } catch (e: Exception) { emptyList() }
     }
 
-    /** বাছা ভয়েস + গতি + পিচ প্রয়োগ করে। voiceName খালি হলে বাংলা ডিফল্ট। */
-    fun applyVoiceSettings(ctx: Context) {
+    /** বাছা ভয়েস + মেয়ে/ছেলে কণ্ঠ + গতি + পিচ প্রয়োগ করে। voiceName খালি হলে বাংলা ডিফল্ট। */
+    fun applyVoiceSettings(
+        ctx: Context,
+        targetGender: VoiceGender = VoiceGenderLogic.fromPref(
+            Prefs.getString(ctx, Prefs.OUTGOING_VOICE_GENDER, "FEMALE")
+        )
+    ) {
         val t = tts ?: return
         val voiceName = Prefs.getString(ctx, Prefs.TTS_VOICE, "")
+        val allVoices = try { t.voices ?: emptySet() } catch (_: Exception) { emptySet() }
+        var pickedVoice: android.speech.tts.Voice? = null
         if (voiceName.isNotEmpty()) {
             try {
-                val v = (t.voices ?: emptySet()).firstOrNull { it.name == voiceName }
-                if (v != null) t.voice = v else setBangla()
-            } catch (e: Exception) { setBangla() }
-        } else setBangla()
+                pickedVoice = allVoices.firstOrNull { it.name == voiceName }
+            } catch (_: Exception) {}
+        }
+        if (pickedVoice == null) {
+            val bnVoices = allVoices.filter { it.locale?.language?.startsWith("bn") == true }
+            pickedVoice = bnVoices
+                .filter { VoiceGenderLogic.detectDeviceVoiceGender(it.name, it.features ?: emptySet()) == targetGender }
+                .minByOrNull { if (it.isNetworkConnectionRequired) 1 else 0 }
+        }
+        if (pickedVoice != null) {
+            try { t.voice = pickedVoice } catch (_: Exception) { setBangla() }
+        } else {
+            setBangla()
+        }
+        val activeVoice = pickedVoice ?: try { t.voice } catch (_: Exception) { null }
+        val detectedGender = activeVoice?.let {
+            VoiceGenderLogic.detectDeviceVoiceGender(it.name, it.features ?: emptySet())
+        }
+        val basePitch = Prefs.getInt(ctx, Prefs.TTS_PITCH, 100) / 100f
         t.setSpeechRate(Prefs.getInt(ctx, Prefs.TTS_SPEED, 95) / 100f)
-        t.setPitch(Prefs.getInt(ctx, Prefs.TTS_PITCH, 100) / 100f)
+        t.setPitch(VoiceGenderLogic.effectivePitch(basePitch, targetGender, detectedGender))
     }
 
     private var synthCallback: ((Boolean, String) -> Unit)? = null
 
     /** লেখা থেকে AI ভয়েস ফাইল (WAV) বানিয়ে সেভ করে। */
-    fun synthesizeToFile(ctx: Context, text: String, outFile: File,
-                         done: (Boolean, String) -> Unit) {
+    fun synthesizeToFile(
+        ctx: Context,
+        text: String,
+        outFile: File,
+        gender: VoiceGender? = null,
+        done: (Boolean, String) -> Unit
+    ) {
         if (callPlaying || CallEngine.busy) {
             done(false, "কল চলছে — কল শেষ হলে AI ভয়েস বানান")
             return
@@ -184,12 +210,15 @@ object VoicePlayer {
             done(false, "লেখা বেশি লম্বা (সর্বোচ্চ ৬০০ অক্ষর) — ছোট করে লিখুন")
             return
         }
+        val resolvedGender = gender ?: VoiceGenderLogic.fromPref(
+            Prefs.getString(ctx, Prefs.OUTGOING_VOICE_GENDER, "FEMALE")
+        )
         val run = {
             val t = tts
             if (t == null || !ttsReady) {
                 done(false, "TTS তৈরি নয় — একটু পরে আবার চেষ্টা করুন")
             } else {
-                applyVoiceSettings(ctx)
+                applyVoiceSettings(ctx, resolvedGender)
                 synthCallback = done
                 val spoken = if (Prefs.getBool(ctx, Prefs.TTS_NATURAL_NORMALIZE, true)) {
                     BanglaTtsNormalizer.normalize(text)
@@ -226,25 +255,49 @@ object VoicePlayer {
     }
 
     /** Preview: কল চললে বাজবে না, কল ভয়েসকে মারবে না। */
-    fun playPreview(ctx: Context, source: VoiceSource, boost: Boolean,
-                    done: () -> Unit, error: (String) -> Unit) {
+    fun playPreview(
+        ctx: Context,
+        source: VoiceSource,
+        boost: Boolean,
+        done: () -> Unit,
+        error: (String) -> Unit,
+        gender: VoiceGender? = null
+    ) {
         if (callPlaying || CallEngine.busy) {
             error("কল চলছে — preview এখন বাজানো যাবে না")
             return
         }
-        playInternal(ctx, source, 1, boost, done, error, isCall = false)
+        playInternal(ctx, source, 1, boost, done, error, isCall = false, gender = gender)
     }
 
     /** repeat বার বাজায় (১ বা ২), শেষে onDone। এটি কল ভয়েস। */
-    fun play(ctx: Context, source: VoiceSource, repeat: Int, boost: Boolean,
-             done: () -> Unit, error: (String) -> Unit) {
-        playInternal(ctx, source, repeat, boost, done, error, isCall = true)
+    fun play(
+        ctx: Context,
+        source: VoiceSource,
+        repeat: Int,
+        boost: Boolean,
+        done: () -> Unit,
+        error: (String) -> Unit,
+        gender: VoiceGender? = null
+    ) {
+        playInternal(ctx, source, repeat, boost, done, error, isCall = true, gender = gender)
     }
 
-    private fun playInternal(ctx: Context, source: VoiceSource, repeat: Int, boost: Boolean,
-             done: () -> Unit, error: (String) -> Unit, isCall: Boolean) {
+    private fun playInternal(
+        ctx: Context,
+        source: VoiceSource,
+        repeat: Int,
+        boost: Boolean,
+        done: () -> Unit,
+        error: (String) -> Unit,
+        isCall: Boolean,
+        gender: VoiceGender?
+    ) {
         stopInternal()
         callPlaying = isCall
+        activeGender = gender ?: VoiceGenderLogic.fromPref(
+            Prefs.getString(ctx, Prefs.OUTGOING_VOICE_GENDER, "FEMALE")
+        )
         // Watchdog: একবার বাজানো সর্বোচ্চ ৬৫ সেকেন্ড (লম্বা অডিওতে মিনিট বাঁচাতে)
         watchdog = Runnable {
             if (playing) {
@@ -305,7 +358,7 @@ object VoicePlayer {
     private fun speakOnce(rawText: String, isHybridGreeting: Boolean) {
         val t = tts ?: return fail("TTS চালু হয়নি")
         val ctx = lastCtx
-        ctx?.let { applyVoiceSettings(it) } ?: setBangla()
+        ctx?.let { applyVoiceSettings(it, activeGender) } ?: setBangla()
         t.setAudioAttributes(
             AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_MEDIA)

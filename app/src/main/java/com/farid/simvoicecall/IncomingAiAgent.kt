@@ -57,6 +57,7 @@ object IncomingAiAgent {
     private var silentRetries = 0
     private var userTurns = 0
     private var autoAnswerRunnable: Runnable? = null
+    private var pendingStartRunnable: Runnable? = null
     private var pendingStartOnActive = false
     private val history = ArrayList<GeminiClient.ChatMessage>()
     private val listeners = ArrayList<() -> Unit>()
@@ -156,6 +157,7 @@ object IncomingAiAgent {
         appCtx = ctx.applicationContext
         activeCall = call
         callerNumber = num
+        VoicePlayer.initTts(ctx)
         acquireWakeLock(ctx)
         wakeInCallUi(ctx)
         setPhase(Phase.AUTO_COUNTDOWN, "AI ${delaySec} সেকেন্ডে কল ধরবে…")
@@ -168,7 +170,7 @@ object IncomingAiAgent {
         }.also { handler.postDelayed(it, delaySec * 1000L) }
     }
 
-    /** রিং হওয়া কল ধরে সাথে সাথে Gemini কথোপকথন শুরু করে। */
+    /** রিং হওয়া কল ধরে ১–১.৩ সেকেন্ড পর (সালাম) Gemini কথোপকথন শুরু করে। */
     fun answerAndStart(ctx: Context, call: Call): Boolean {
         if (!GeminiKeyPoolStore.hasAnyEnabledKey(ctx)) {
             AppLog.add(ctx, "Gemini API key সেভ করা নেই — 'আরও' ট্যাবে গিয়ে key সেভ করুন")
@@ -178,6 +180,7 @@ object IncomingAiAgent {
         appCtx = ctx.applicationContext
         activeCall = call
         callerNumber = call.details?.handle?.schemeSpecificPart ?: "অজানা নম্বর"
+        VoicePlayer.initTts(ctx)
         if (call.state == Call.STATE_ACTIVE) {
             return startForCall(ctx, call)
         }
@@ -196,14 +199,55 @@ object IncomingAiAgent {
         }
     }
 
-    /** চলমান যেকোনো নন-বাল্ক কলে Gemini অ্যাসিস্ট্যান্ট চালু করে। */
+    private fun schedulePostAnswerStart(ctx: Context, call: Call, delayMs: Long) {
+        pendingStartOnActive = true
+        pendingStartRunnable?.let { handler.removeCallbacks(it) }
+        if (Prefs.getBool(ctx, Prefs.AI_AUTO_SPEAKER, true)) {
+            CallEngine.setCallSpeaker(ctx, call, true)
+            raiseMediaVolume(ctx)
+        }
+        setPhase(Phase.GREETING, "কল ধরা হয়েছে — ২ সেকেন্ড পর সালাম শুরু হচ্ছে…")
+        pendingStartRunnable = Runnable {
+            pendingStartRunnable = null
+            if (activeCall === call && pendingStartOnActive && !active) {
+                startForCallNow(ctx, call)
+            }
+        }.also { handler.postDelayed(it, delayMs) }
+    }
+
+    /** চলমান যেকোনো নন-বাল্ক কলে Gemini অ্যাসিস্ট্যান্ট চালু করে (কল ধরার অন্তত ১.৮–২.২ সেকেন্ড পর সালাম শুরু)। */
     fun startForCall(ctx: Context, call: Call): Boolean {
         if (CallEngine.isSessionCall(call)) return false
         if (!GeminiKeyPoolStore.hasAnyEnabledKey(ctx)) {
-            AppLog.add(ctx, "Gemini API key সেভ করা নেই — 'আরও' ট্যাবে key সেভ করুন")
+            AppLog.add(ctx, "Gemini API key সেভ করা নেই — 'আরও' ট্যাবে গিয়ে key সেভ করুন")
+            return false
+        }
+        if (call.state == Call.STATE_ACTIVE) {
+            val remainingMs = CallTiming.remainingGreetingDelayMs(
+                CallEngine.activeAtMs(call),
+                System.currentTimeMillis()
+            )
+            if (remainingMs > 0L) {
+                appCtx = ctx.applicationContext
+                activeCall = call
+                callerNumber = call.details?.handle?.schemeSpecificPart ?: "অজানা নম্বর"
+                VoicePlayer.initTts(ctx)
+                acquireWakeLock(ctx)
+                schedulePostAnswerStart(ctx, call, remainingMs)
+                return true
+            }
+        }
+        return startForCallNow(ctx, call)
+    }
+
+    private fun startForCallNow(ctx: Context, call: Call): Boolean {
+        if (CallEngine.isSessionCall(call)) return false
+        if (!GeminiKeyPoolStore.hasAnyEnabledKey(ctx)) {
+            AppLog.add(ctx, "Gemini API key সেভ করা নেই — 'আরও' ট্যাবে গিয়ে key সেভ করুন")
             return false
         }
         cancelAutoAnswer()
+        cancelPendingStart()
         stopInternal(saveLog = false, reason = "")
         appCtx = ctx.applicationContext
         activeCall = call
@@ -256,16 +300,12 @@ object IncomingAiAgent {
         when (state) {
             Call.STATE_ACTIVE -> {
                 if (pendingStartOnActive && !active) {
-                    handler.postDelayed({
-                        if (activeCall === call && pendingStartOnActive && !active) {
-                            startForCall(ctx, call)
-                        }
-                    }, 500L)
+                    schedulePostAnswerStart(ctx, call, CallTiming.POST_ANSWER_GREETING_DELAY_MS)
                 }
             }
             Call.STATE_DISCONNECTED -> {
                 cancelAutoAnswer()
-                pendingStartOnActive = false
+                cancelPendingStart()
                 if (active) stopInternal(saveLog = true, reason = "কল শেষ")
                 else {
                     releaseWakeLock()
@@ -279,7 +319,7 @@ object IncomingAiAgent {
     fun onCallDetached(call: Call) {
         if (call !== activeCall) return
         cancelAutoAnswer()
-        pendingStartOnActive = false
+        cancelPendingStart()
         if (active) stopInternal(saveLog = true, reason = "কল বিচ্ছিন্ন")
         else {
             releaseWakeLock()
@@ -291,13 +331,19 @@ object IncomingAiAgent {
     /** ব্যবহারকারী "AI বন্ধ করুন / নিজে কথা বলুন" চাপলে সাথে সাথে বন্ধ হয়। */
     fun stop(ctx: Context, reason: String = "ব্যবহারকারী AI বন্ধ করেছেন") {
         cancelAutoAnswer()
-        pendingStartOnActive = false
+        cancelPendingStart()
         if (active) {
             AppLog.add(ctx, "ইনকামিং AI বন্ধ: $reason")
             stopInternal(saveLog = true, reason = reason)
         } else {
             setPhase(Phase.IDLE, "")
         }
+    }
+
+    private fun cancelPendingStart() {
+        pendingStartRunnable?.let { handler.removeCallbacks(it) }
+        pendingStartRunnable = null
+        pendingStartOnActive = false
     }
 
     private fun cancelAutoAnswer() {
@@ -376,9 +422,13 @@ object IncomingAiAgent {
                 return
             }
         }
+        val inGender = VoiceGenderLogic.fromPref(
+            Prefs.getString(ctx, Prefs.INCOMING_VOICE_GENDER, "FEMALE")
+        )
         if (voiceMode == "GEMINI_TTS") {
             val ttsModel = Prefs.getString(ctx, Prefs.GEMINI_TTS_MODEL, GeminiClient.FALLBACK_TTS_MODELS[0])
-            val voiceName = Prefs.getString(ctx, Prefs.GEMINI_VOICE, "Kore")
+            val savedVoice = Prefs.getString(ctx, Prefs.GEMINI_VOICE, "Kore")
+            val voiceName = GeminiVoiceCatalog.resolveVoiceForGender(savedVoice, inGender)
             if (GeminiKeyPoolStore.hasAnyEnabledKey(ctx) && !GeminiClient.isProModel(ttsModel) && isOnline(ctx)) {
                 io.execute {
                     try {
@@ -396,21 +446,21 @@ object IncomingAiAgent {
                                 },
                                 error = {
                                     try { wavFile.delete() } catch (e: Exception) {}
-                                    speakWithDeviceTts(ctx, myRun, text, onSpoken)
+                                    speakWithDeviceTts(ctx, myRun, text, onSpoken, inGender)
                                 })
                         }
                     } catch (e: Exception) {
                         handler.post {
                             if (!active || myRun != runId) return@post
                             AppLog.add(ctx, "Gemini TTS ব্যর্থ, ফোনের বাংলা TTS ব্যবহার হচ্ছে")
-                            speakWithDeviceTts(ctx, myRun, text, onSpoken)
+                            speakWithDeviceTts(ctx, myRun, text, onSpoken, inGender)
                         }
                     }
                 }
                 return
             }
         }
-        speakWithDeviceTts(ctx, myRun, text, onSpoken)
+        speakWithDeviceTts(ctx, myRun, text, onSpoken, inGender)
     }
 
     private fun isOnline(ctx: Context): Boolean = try {
@@ -434,7 +484,15 @@ object IncomingAiAgent {
         }
     }
 
-    private fun speakWithDeviceTts(ctx: Context, myRun: Long, text: String, onSpoken: () -> Unit) {
+    private fun speakWithDeviceTts(
+        ctx: Context,
+        myRun: Long,
+        text: String,
+        onSpoken: () -> Unit,
+        gender: VoiceGender = VoiceGenderLogic.fromPref(
+            Prefs.getString(ctx, Prefs.INCOMING_VOICE_GENDER, "FEMALE")
+        )
+    ) {
         if (!active || myRun != runId) return
         VoicePlayer.play(ctx, VoiceSource.Tts(text), 1, boost = true,
             done = { onSpoken() },
@@ -444,7 +502,8 @@ object IncomingAiAgent {
                     AppLog.add(ctx, "AI TTS সমস্যা: $err")
                     onSpoken()
                 }
-            })
+            },
+            gender = gender)
     }
 
     private fun scheduleListen(ctx: Context, myRun: Long, delayMs: Long) {

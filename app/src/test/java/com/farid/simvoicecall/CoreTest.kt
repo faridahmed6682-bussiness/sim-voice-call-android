@@ -10,6 +10,9 @@ class CoreTest {
         assertEquals("+8801712345678", (BdPhone.validate("+8801712345678") as PhoneResult.Ok).e164)
         assertEquals("+8801712345678", (BdPhone.validate("880 1712-345678") as PhoneResult.Ok).e164)
         assertEquals("+8801912345678", (BdPhone.validate("01912345678") as PhoneResult.Ok).e164)
+        assertTrue(BdPhone.sameNumber("+8801712345678", "01712345678"))
+        assertTrue(BdPhone.sameNumber("1712345678", "+8801712345678"))
+        assertTrue(!BdPhone.sameNumber("+8801712345678", "01812345678"))
     }
 
     @Test fun phoneRejects() {
@@ -379,5 +382,49 @@ class CoreTest {
         assertTrue(BackgroundCallLogic.shouldLaunchFullScreen(true, false, false, true, true, true))
         // স্ক্রিন বন্ধ + VIP ইনকামিং + screenOffAutoCall চালু -> সবসময় ফুল-স্ক্রিন
         assertTrue(BackgroundCallLogic.shouldLaunchFullScreen(true, false, true, false, true, false))
+    }
+
+    @Test fun callTimingGreetingDelay() {
+        assertTrue(CallTiming.POST_ANSWER_GREETING_DELAY_MS in 1800L..2200L)
+        assertEquals(
+            2000L,
+            CallTiming.remainingGreetingDelayMs(activeAtMs = 0L, nowMs = 5000L)
+        )
+        assertEquals(
+            1500L,
+            CallTiming.remainingGreetingDelayMs(activeAtMs = 1000L, nowMs = 1500L)
+        )
+        assertEquals(
+            0L,
+            CallTiming.remainingGreetingDelayMs(activeAtMs = 1000L, nowMs = 3200L)
+        )
+    }
+
+    @Test fun voiceGenderAndGeminiCatalog() {
+        assertEquals(VoiceGender.FEMALE, VoiceGenderLogic.fromPref(null))
+        assertEquals(VoiceGender.MALE, VoiceGenderLogic.fromPref("MALE"))
+        assertEquals(
+            VoiceGender.MALE,
+            VoiceGenderLogic.detectDeviceVoiceGender("bn-in-x-bnd-local")
+        )
+        assertEquals(
+            VoiceGender.FEMALE,
+            VoiceGenderLogic.detectDeviceVoiceGender("bn-bd-x-ban-local")
+        )
+        assertEquals(
+            VoiceGender.MALE,
+            VoiceGenderLogic.detectDeviceVoiceGender("custom-voice", setOf("male"))
+        )
+        // ছেলে কণ্ঠ চাইলে একই/অজানা ভয়েসে পিচ নিচে নামে, ছেলে ভয়েস থাকলে আসল পিচ থাকে
+        assertTrue(VoiceGenderLogic.effectivePitch(1.0f, VoiceGender.MALE, VoiceGender.FEMALE) < 0.9f)
+        assertEquals(1.0f, VoiceGenderLogic.effectivePitch(1.0f, VoiceGender.MALE, VoiceGender.MALE), 0.001f)
+        // Gemini ভয়েস ক্যাটালগে ছেলে ও মেয়ে দুই কণ্ঠই আছে
+        assertTrue(GeminiVoiceCatalog.ALL.any { it.gender == VoiceGender.FEMALE })
+        assertTrue(GeminiVoiceCatalog.ALL.any { it.gender == VoiceGender.MALE })
+        assertEquals("Puck", GeminiVoiceCatalog.resolveVoiceForGender("Kore", VoiceGender.MALE))
+        assertEquals("Charon", GeminiVoiceCatalog.resolveVoiceForGender("Charon", VoiceGender.MALE))
+        assertEquals("Kore", GeminiVoiceCatalog.resolveVoiceForGender("Puck", VoiceGender.FEMALE))
+        assertTrue(GeminiVoiceCatalog.displayLabel("Charon").contains("ছেলে কণ্ঠ"))
+        assertTrue(GeminiVoiceCatalog.displayLabel("Kore").contains("মেয়ে কণ্ঠ"))
     }
 }

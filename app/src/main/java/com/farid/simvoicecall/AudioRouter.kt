@@ -102,10 +102,14 @@ object AudioRouter {
 
     fun effectiveLoopbackVolumePct(ctx: Context): Int =
         Prefs.getInt(ctx, Prefs.LOOPBACK_VOLUME_PCT, 80).coerceIn(25, 100)
+
+    fun lastTestWavFile(ctx: Context): java.io.File =
+        java.io.File(ctx.cacheDir, "loopback_test.wav")
 }
 
 /**
- * কেবল লাগিয়ে টেস্ট ভয়েস বাজানোর সময় মাইকে আসল সিগন্যাল ঢুকছে কিনা তা মাপে।
+ * কেবল লাগিয়ে টেস্ট ভয়েস বাজানোর সময় মাইকে আসল সিগন্যাল ঢুকছে কিনা তা মাপে এবং
+ * নিজের ফোনেই শুনে যাচাই করার জন্য সেই মাইক অডিও WAV হিসেবে সংরক্ষণ করে।
  */
 object LoopbackMicTester {
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -149,9 +153,13 @@ object LoopbackMicTester {
         val minBuf = AudioRecord.getMinBufferSize(
             sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
         ).coerceAtLeast(3200)
+        val wavFile = AudioRouter.lastTestWavFile(appCtx)
+        try { if (wavFile.exists()) wavFile.delete() } catch (_: Exception) {}
 
         val t = Thread {
             var recorder: AudioRecord? = null
+            val pcmOut = java.io.ByteArrayOutputStream()
+            val maxPcmBytes = sampleRate * 2 * 5
             try {
                 recorder = AudioRecord(
                     MediaRecorder.AudioSource.MIC,
@@ -176,8 +184,13 @@ object LoopbackMicTester {
                     if (read > 0) {
                         var sumSq = 0.0
                         for (i in 0 until read) {
-                            val v = buf[i].toDouble()
+                            val sample = buf[i].toInt()
+                            val v = sample.toDouble()
                             sumSq += v * v
+                            if (pcmOut.size() + 2 <= maxPcmBytes) {
+                                pcmOut.write(sample and 0xFF)
+                                pcmOut.write((sample shr 8) and 0xFF)
+                            }
                         }
                         val rms = sqrt(sumSq / read)
                         val levelPct = ((rms / 14_000.0) * 100.0).toInt().coerceIn(0, 100)
@@ -198,6 +211,10 @@ object LoopbackMicTester {
                 try { recorder?.release() } catch (_: Exception) {}
                 running = false
                 restoreVol(am, prevVol)
+            }
+            val pcmBytes = pcmOut.toByteArray()
+            if (pcmBytes.isNotEmpty()) {
+                try { writePcm16MonoWav(pcmBytes, sampleRate, wavFile) } catch (_: Exception) {}
             }
             val (ok, msg) = AudioRouteLogic.evaluateLoopbackTestPeak(peakPct)
             mainHandler.post {
@@ -227,6 +244,46 @@ object LoopbackMicTester {
                 mainHandler.post { onFinished(false, err) }
             }
         )
+    }
+
+    private fun writePcm16MonoWav(pcm: ByteArray, sampleRate: Int, outFile: java.io.File) {
+        val dataSize = pcm.size
+        val totalDataLen = dataSize + 36
+        val byteRate = sampleRate * 2
+        val header = ByteArray(44)
+        header[0] = 'R'.code.toByte(); header[1] = 'I'.code.toByte()
+        header[2] = 'F'.code.toByte(); header[3] = 'F'.code.toByte()
+        writeIntLE(header, 4, totalDataLen)
+        header[8] = 'W'.code.toByte(); header[9] = 'A'.code.toByte()
+        header[10] = 'V'.code.toByte(); header[11] = 'E'.code.toByte()
+        header[12] = 'f'.code.toByte(); header[13] = 'm'.code.toByte()
+        header[14] = 't'.code.toByte(); header[15] = ' '.code.toByte()
+        writeIntLE(header, 16, 16)
+        writeShortLE(header, 20, 1)
+        writeShortLE(header, 22, 1)
+        writeIntLE(header, 24, sampleRate)
+        writeIntLE(header, 28, byteRate)
+        writeShortLE(header, 32, 2)
+        writeShortLE(header, 34, 16)
+        header[36] = 'd'.code.toByte(); header[37] = 'a'.code.toByte()
+        header[38] = 't'.code.toByte(); header[39] = 'a'.code.toByte()
+        writeIntLE(header, 40, dataSize)
+        java.io.FileOutputStream(outFile).use { fos ->
+            fos.write(header)
+            fos.write(pcm)
+        }
+    }
+
+    private fun writeIntLE(buf: ByteArray, offset: Int, v: Int) {
+        buf[offset] = (v and 0xFF).toByte()
+        buf[offset + 1] = ((v shr 8) and 0xFF).toByte()
+        buf[offset + 2] = ((v shr 16) and 0xFF).toByte()
+        buf[offset + 3] = ((v shr 24) and 0xFF).toByte()
+    }
+
+    private fun writeShortLE(buf: ByteArray, offset: Int, v: Int) {
+        buf[offset] = (v and 0xFF).toByte()
+        buf[offset + 1] = ((v shr 8) and 0xFF).toByte()
     }
 
     private fun restoreVol(am: AudioManager?, prevVol: Int) {

@@ -172,6 +172,7 @@ class MainActivity : Activity() {
     private lateinit var loopbackMeterBar: ProgressBar
     private lateinit var loopbackTestResult: TextView
     private lateinit var loopbackTestBtn: Button
+    private lateinit var loopbackPlayBtn: Button
     private val audioDeviceCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
             handler.post { refreshLoopbackHardwareUi() }
@@ -963,6 +964,15 @@ class MainActivity : Activity() {
         loopbackCard.addView(loopbackMeterBar)
         loopbackTestResult = label(loopbackCard, "", 12f, UiKit.TEXT_MUTED).apply {
             visibility = View.GONE
+        }
+        loopbackPlayBtn = btn(
+            loopbackCard,
+            "▶ মাইকের রেকর্ড শুনুন (ইয়ারফোন খুলে শুনুন)",
+            UiKit.BtnStyle.OUTLINE
+        ) {
+            playLoopbackRecording()
+        }.apply {
+            visibility = if (AudioRouter.lastTestWavFile(this@MainActivity).exists()) View.VISIBLE else View.GONE
         }
 
         val recCard = cardIcon(
@@ -2305,6 +2315,7 @@ class MainActivity : Activity() {
         loopbackTestResult.visibility = View.VISIBLE
         loopbackTestResult.setTextColor(UiKit.TEXT_SECONDARY)
         loopbackTestResult.text = "টেস্ট চলছে… মাইকের সিগন্যাল মাপা হচ্ছে"
+        if (::loopbackPlayBtn.isInitialized) loopbackPlayBtn.visibility = View.GONE
         loopbackTestBtn.isEnabled = false
         loopbackTestBtn.text = "⏳ টেস্ট চলছে…"
         LoopbackMicTester.startTest(
@@ -2323,7 +2334,29 @@ class MainActivity : Activity() {
                     loopbackTestResult.setTextColor(if (ok) UiKit.PRIMARY_SOFT_TEXT else UiKit.WARN_TEXT)
                     loopbackTestResult.text = msg
                 }
+                if (::loopbackPlayBtn.isInitialized && AudioRouter.lastTestWavFile(this).exists()) {
+                    loopbackPlayBtn.visibility = View.VISIBLE
+                }
             }
+        )
+    }
+
+    private fun playLoopbackRecording() {
+        if (CallEngine.busy || VoicePlayer.callPlaying) {
+            toast("কল চলছে — কল শেষ হলে শুনুন")
+            return
+        }
+        val f = AudioRouter.lastTestWavFile(this)
+        if (!f.exists() || f.length() <= 44L) {
+            toast("আগে 'লুপব্যাক কেবল টেস্ট' চালান")
+            return
+        }
+        VoicePlayer.playPreview(
+            this,
+            VoiceSource.Rec(f, "লুপব্যাক টেস্ট"),
+            boost = true,
+            done = { toast("মাইক রেকর্ড শোনা শেষ") },
+            error = { toast(it) }
         )
     }
 

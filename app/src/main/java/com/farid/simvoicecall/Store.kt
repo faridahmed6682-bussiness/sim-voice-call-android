@@ -93,6 +93,7 @@ object Prefs {
     const val AUDIO_OUTPUT_MODE = "audioOutputMode"       // AUTO / LOOPBACK / SPEAKER
     const val LOOPBACK_VOLUME_PCT = "loopbackVolumePct"   // 25..100
     const val LOOPBACK_BOOST = "loopbackBoost"            // Boolean
+    const val LOOPBACK_CLARITY_EQ = "loopbackClarityEq"   // Boolean
 
     fun calledOrderIds(ctx: Context): MutableSet<String> =
         (p(ctx).getStringSet(CALLED_ORDER_IDS, emptySet()) ?: emptySet()).toMutableSet()

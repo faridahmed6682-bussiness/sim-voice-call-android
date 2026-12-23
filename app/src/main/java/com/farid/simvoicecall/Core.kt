@@ -1290,4 +1290,15 @@ object AudioRouteLogic {
         peakPct > 92 -> true to "সিগন্যাল খুব জোরে ($peakPct%) — শব্দ ফাটলে লুপব্যাক ভলিউম কমান"
         else -> true to "কেবল ঠিক আছে — মাইকে পরিষ্কার সিগন্যাল যাচ্ছে ($peakPct%)"
     }
+
+    /**
+     * সস্তা ইয়ারফোন/লুপব্যাকে ভয়েস স্পষ্টতা:
+     * <250Hz ভারী/ঘোঁৎঘোঁৎ সাউন্ড কমানো, 800-3600Hz কণ্ঠের স্পষ্টতা বাড়ানো, >4500Hz কর্কশ শিস কমানো (millibels)।
+     */
+    fun clarityBandGainMb(centerHz: Int): Int = when {
+        centerHz < 250 -> -400
+        centerHz in 800..3600 -> 350
+        centerHz > 4500 -> -200
+        else -> 0
+    }
 }

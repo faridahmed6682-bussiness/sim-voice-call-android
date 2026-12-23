@@ -5,6 +5,7 @@ import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
+import android.media.audiofx.Equalizer
 import android.media.audiofx.LoudnessEnhancer
 import android.os.Bundle
 import android.os.Handler
@@ -33,6 +34,8 @@ object VoicePlayer {
     private var player: MediaPlayer? = null
     private var enhancer: LoudnessEnhancer? = null
     private var ttsEnhancer: LoudnessEnhancer? = null
+    private var mediaEq: Equalizer? = null
+    private var ttsEq: Equalizer? = null
     private val handler = Handler(Looper.getMainLooper())
 
     private var remainingRepeats = 0
@@ -293,6 +296,7 @@ object VoicePlayer {
         isCall: Boolean,
         gender: VoiceGender?
     ) {
+        lastCtx = ctx.applicationContext
         stopInternal()
         callPlaying = isCall
         activeGender = gender ?: VoiceGenderLogic.fromPref(
@@ -371,18 +375,28 @@ object VoicePlayer {
             (ctx?.let { Prefs.getBool(it, Prefs.TTS_SENTENCE_PAUSE, true) } ?: true)
         val pauseMs = (ctx?.let { Prefs.getInt(it, Prefs.TTS_PAUSE_MS, 350) } ?: 350)
             .toLong().coerceIn(150L, 1200L)
+        val useClarityEq = ctx != null &&
+            AudioRouter.isWiredLoopbackTarget(ctx) &&
+            Prefs.getBool(ctx, Prefs.LOOPBACK_CLARITY_EQ, true)
         val params = Bundle().apply { putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f) }
         try { ttsEnhancer?.release() } catch (_: Exception) {}
         ttsEnhancer = null
-        if (boostOn && ctx != null) {
+        try { ttsEq?.release() } catch (_: Exception) {}
+        ttsEq = null
+        if ((boostOn || useClarityEq) && ctx != null) {
             try {
                 val am = ctx.getSystemService(AudioManager::class.java)
                 val sid = am?.generateAudioSessionId() ?: AudioManager.ERROR
                 if (sid != AudioManager.ERROR) {
                     params.putInt(TextToSpeech.Engine.KEY_PARAM_SESSION_ID, sid)
-                    ttsEnhancer = LoudnessEnhancer(sid).apply {
-                        setTargetGain(800)
-                        enabled = true
+                    if (boostOn) {
+                        ttsEnhancer = LoudnessEnhancer(sid).apply {
+                            setTargetGain(800)
+                            enabled = true
+                        }
+                    }
+                    if (useClarityEq) {
+                        applyClarityEqualizer(sid) { ttsEq = it }
                     }
                 }
             } catch (_: Exception) {}
@@ -445,6 +459,15 @@ object VoicePlayer {
                         }
                     } catch (e: Exception) { /* বুস্ট না হলেও চলবে */ }
                 }
+                val useClarityEq = lastCtx?.let {
+                    AudioRouter.isWiredLoopbackTarget(it) &&
+                        Prefs.getBool(it, Prefs.LOOPBACK_CLARITY_EQ, true)
+                } == true
+                if (useClarityEq) {
+                    try { mediaEq?.release() } catch (_: Exception) {}
+                    mediaEq = null
+                    applyClarityEqualizer(p.audioSessionId) { mediaEq = it }
+                }
                 p.start()
             }
             mp.setOnCompletionListener { handler.post { nextRepeat() } }
@@ -487,7 +510,31 @@ object VoicePlayer {
         e?.invoke(msg)
     }
 
+    private fun applyClarityEqualizer(sessionId: Int, assign: (Equalizer?) -> Unit) {
+        try {
+            val eq = Equalizer(0, sessionId)
+            val range = eq.bandLevelRange
+            val minMb = range?.getOrNull(0)?.toInt() ?: -1500
+            val maxMb = range?.getOrNull(1)?.toInt() ?: 1500
+            val bands = eq.numberOfBands.toInt()
+            for (b in 0 until bands) {
+                val band = b.toShort()
+                val centerHz = eq.getCenterFreq(band) / 1000
+                val targetMb = AudioRouteLogic.clarityBandGainMb(centerHz).coerceIn(minMb, maxMb)
+                eq.setBandLevel(band, targetMb.toShort())
+            }
+            eq.enabled = true
+            assign(eq)
+        } catch (_: Exception) {
+            assign(null)
+        }
+    }
+
     private fun releasePlayer() {
+        try { ttsEq?.release() } catch (_: Exception) {}
+        ttsEq = null
+        try { mediaEq?.release() } catch (_: Exception) {}
+        mediaEq = null
         try { ttsEnhancer?.release() } catch (_: Exception) {}
         ttsEnhancer = null
         try { enhancer?.release() } catch (_: Exception) {}

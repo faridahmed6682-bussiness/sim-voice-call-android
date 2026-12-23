@@ -450,5 +450,11 @@ class CoreTest {
         assertTrue(!AudioRouteLogic.evaluateLoopbackTestPeak(2).first)
         assertTrue(AudioRouteLogic.evaluateLoopbackTestPeak(45).first)
         assertTrue(AudioRouteLogic.evaluateLoopbackTestPeak(96).first)
+
+        assertTrue(AudioRouteLogic.clarityBandGainMb(120) < 0)
+        assertTrue(AudioRouteLogic.clarityBandGainMb(1000) > 0)
+        assertTrue(AudioRouteLogic.clarityBandGainMb(3000) > 0)
+        assertEquals(0, AudioRouteLogic.clarityBandGainMb(500))
+        assertTrue(AudioRouteLogic.clarityBandGainMb(8000) < 0)
     }
 }

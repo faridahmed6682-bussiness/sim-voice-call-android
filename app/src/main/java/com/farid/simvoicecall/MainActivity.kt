@@ -949,6 +949,7 @@ class MainActivity : Activity() {
             })
         })
         check(loopbackCard, "লুপব্যাক অবস্থায় ভলিউম বুস্ট (+8dB)", Prefs.LOOPBACK_BOOST, false)
+        check(loopbackCard, "কণ্ঠ স্পষ্টতা ইকুয়ালাইজার (ভয়েস EQ)", Prefs.LOOPBACK_CLARITY_EQ, true)
         loopbackTestBtn = btn(loopbackCard, "🎙 লুপব্যাক কেবল টেস্ট (মাইক যাচাই)", UiKit.BtnStyle.TONAL) {
             startLoopbackTest()
         }

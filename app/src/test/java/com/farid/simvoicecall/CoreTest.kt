@@ -957,4 +957,171 @@ class CoreTest {
             tmpDir.deleteRecursively()
         }
     }
+
+    @Test fun infobipLogsVipAndFollowUpIntegration() {
+        // 1. Extract messageId from saved queue note
+        assertEquals("mid-9988", InfobipClient.extractMessageId("Infobip গ্রহণ: PENDING_ACCEPTED · ID: mid-9988"))
+        assertEquals(null, InfobipClient.extractMessageId("no id here"))
+
+        // 2. VIP prioritization moves VIP numbers ahead without losing others
+        val recs = listOf(
+            InfobipClient.BulkRecipient("সাধারণ", "01711111111"),
+            InfobipClient.BulkRecipient("ভিআইপি", "01822222222"),
+            InfobipClient.BulkRecipient("অন্য", "01933333333")
+        )
+        val (ordered, vipCount) = InfobipClient.prioritizeVipRecipients(recs, setOf("+8801822222222"))
+        assertEquals(1, vipCount)
+        assertEquals("01822222222", ordered[0].phone)
+        assertEquals(3, ordered.size)
+
+        // 3. GET /tts/3/logs parses ANSWERED (+duration), NO_ANSWER, BUSY, REJECTED & redacts secret
+        val fakeKey = "super-secret-logs-key-99999"
+        var capturedUrl = ""
+        val logs = InfobipClient.fetchVoiceLogs(
+            baseUrlRaw = "4kp1l8.api.infobip.com",
+            apiKey = fakeKey,
+            messageIds = listOf("m-ans", "m-no", "m-busy", "m-rej"),
+            getTransport = InfobipClient.GetTransport { url, auth ->
+                capturedUrl = url
+                assertEquals("App $fakeKey", auth)
+                InfobipClient.HttpResp(
+                    200,
+                    """{"results":[
+                        {"messageId":"m-ans","to":"8801711111111","voiceCall":{"duration":18,"answerTime":"2026-12-23T10:00:05Z"},"status":{"groupName":"DELIVERED","name":"DELIVERED_TO_HANDSET"},"error":{"name":"VOICE_ANSWERED","description":"Answered"}},
+                        {"messageId":"m-no","to":"8801822222222","voiceCall":{"duration":0},"status":{"groupName":"UNDELIVERABLE","name":"UNDELIVERABLE_NOT_DELIVERED"},"error":{"name":"VOICE_NO_ANSWER","description":"No answer"}},
+                        {"messageId":"m-busy","to":"8801933333333","voiceCall":{"duration":0},"status":{"groupName":"UNDELIVERABLE","name":"UNDELIVERABLE_NOT_DELIVERED"},"error":{"name":"VOICE_USER_BUSY","description":"User busy"}},
+                        {"messageId":"m-rej","to":"8801644444444","voiceCall":{"duration":0},"status":{"groupName":"REJECTED","name":"REJECTED_DESTINATION"},"error":{"name":"REJECTED_DEST","description":"Blocked for $fakeKey"}}
+                    ]}"""
+                )
+            }
+        )
+        assertTrue(capturedUrl.startsWith("https://4kp1l8.api.infobip.com/tts/3/logs?"))
+        assertTrue(capturedUrl.contains("messageId=m-ans"))
+        assertEquals(4, logs.size)
+
+        assertEquals(EntryStatus.ANSWERED, logs[0].mappedStatus)
+        assertEquals(18L, logs[0].durationSec)
+        assertTrue(logs[0].summaryBn.contains("18 সেকেন্ড"))
+
+        assertEquals(EntryStatus.NO_ANSWER, logs[1].mappedStatus)
+        assertTrue(logs[1].summaryBn.contains("No Answer"))
+
+        assertEquals(EntryStatus.BUSY, logs[2].mappedStatus)
+        assertTrue(logs[2].summaryBn.contains("Busy"))
+
+        assertEquals(EntryStatus.REJECTED, logs[3].mappedStatus)
+        assertTrue(!logs[3].description.contains(fakeKey))
+        assertTrue(logs[3].description.contains("[REDACTED]"))
+
+        // 4. FollowUp logic works for unanswered Infobip entry
+        val entry = QueueEntry(
+            name = "করিম",
+            phone = "+8801822222222",
+            status = logs[1].mappedStatus,
+            followUpAtMs = 1000L,
+            followUpRoundsDone = 0
+        )
+        assertTrue(FollowUp.isDue(entry, nowMs = 2000L, maxRounds = 2, paused = false))
+
+        // 5. Invalid host rejected BEFORE GET call
+        var getHits = 0
+        var badHostThrew = false
+        try {
+            InfobipClient.fetchVoiceLogs(
+                baseUrlRaw = "https://evil.com",
+                apiKey = fakeKey,
+                getTransport = InfobipClient.GetTransport { _, _ -> getHits++; InfobipClient.HttpResp(200, "{}") }
+            )
+        } catch (_: InfobipClient.InfobipError) {
+            badHostThrew = true
+        }
+        assertTrue(badHostThrew)
+        assertEquals(0, getHits)
+    }
+
+    @Test
+    fun infobipMultiVoiceBulkRotationIntegration() {
+        val tmpDir = java.io.File.createTempFile("ib_multi_", "_dir").apply {
+            delete()
+            mkdirs()
+        }
+        try {
+            val v1 = java.io.File(tmpDir, "voice_one.mp3").apply { writeBytes(ByteArray(256) { 1 }) }
+            val v2 = java.io.File(tmpDir, "voice_two.m4a").apply { writeBytes(ByteArray(256) { 2 }) }
+            val bad = java.io.File(tmpDir, "too_big.mp3").apply { writeBytes(ByteArray(4 * 1024 * 1024)) }
+
+            val uploadedFiles = mutableListOf<String>()
+            var capturedBody = ""
+            val uploader = object : InfobipClient.TempAudioUploader {
+                override fun uploadAndGetPublicUrl(
+                    file: java.io.File,
+                    unguessableName: String,
+                    mimeType: String
+                ): String {
+                    uploadedFiles.add(file.name)
+                    return if (file.name == "voice_one.mp3") {
+                        "https://litterbox.catbox.moe/one111.mp3"
+                    } else {
+                        "https://litterbox.catbox.moe/two222.m4a"
+                    }
+                }
+                override fun verifyHeadOk(publicUrl: String) = true
+            }
+            val transport = InfobipClient.HttpTransport { _, _, body ->
+                capturedBody = body
+                InfobipClient.HttpResp(
+                    200,
+                    """{"messages":[
+                        {"to":"8801711111111","messageId":"m1","status":{"groupName":"PENDING","name":"PENDING_ACCEPTED","description":"ok"}},
+                        {"to":"8801822222222","messageId":"m2","status":{"groupName":"PENDING","name":"PENDING_ACCEPTED","description":"ok"}},
+                        {"to":"8801933333333","messageId":"m3","status":{"groupName":"PENDING","name":"PENDING_ACCEPTED","description":"ok"}}
+                    ]}"""
+                )
+            }
+
+            val recipients = listOf(
+                InfobipClient.BulkRecipient("A", "01711111111"),
+                InfobipClient.BulkRecipient("B", "01822222222"),
+                InfobipClient.BulkRecipient("C", "01933333333")
+            )
+            val result = InfobipClient.sendBulkVoiceCampaign(
+                baseUrlRaw = "https://4kp1l8.api.infobip.com",
+                apiKey = "dummy-key-multi-test",
+                fromRaw = "",
+                recipients = recipients,
+                audioFiles = listOf(v1, v2),
+                uploader = uploader,
+                transport = transport
+            )
+            assertEquals(listOf("voice_one.mp3", "voice_two.m4a"), uploadedFiles)
+            assertEquals(2, result.audioFileUrls.size)
+            assertEquals(3, result.sentCount)
+
+            val msgs = (MiniJson.parse(capturedBody) as Map<*, *>)["messages"] as List<*>
+            assertEquals("https://litterbox.catbox.moe/one111.mp3", (msgs[0] as Map<*, *>)["audioFileUrl"])
+            assertEquals("https://litterbox.catbox.moe/two222.m4a", (msgs[1] as Map<*, *>)["audioFileUrl"])
+            assertEquals("https://litterbox.catbox.moe/one111.mp3", (msgs[2] as Map<*, *>)["audioFileUrl"])
+
+            // Validation failure on 2nd voice file must abort BEFORE any upload
+            uploadedFiles.clear()
+            var threw = false
+            try {
+                InfobipClient.sendBulkVoiceCampaign(
+                    baseUrlRaw = "https://4kp1l8.api.infobip.com",
+                    apiKey = "dummy-key-multi-test",
+                    fromRaw = "",
+                    recipients = recipients,
+                    audioFiles = listOf(v1, bad),
+                    uploader = uploader,
+                    transport = transport
+                )
+            } catch (_: InfobipClient.InfobipError) {
+                threw = true
+            }
+            assertTrue(threw)
+            assertEquals(0, uploadedFiles.size)
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
 }

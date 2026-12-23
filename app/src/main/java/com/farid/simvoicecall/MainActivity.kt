@@ -29,6 +29,7 @@ import android.speech.tts.TextToSpeech
 import android.telecom.TelecomManager
 import android.text.InputType
 import android.view.View
+import android.view.ViewGroup
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
@@ -167,16 +168,24 @@ class MainActivity : Activity() {
     private lateinit var infobipMsgField: EditText
     private lateinit var infobipResultText: TextView
     private lateinit var infobipTestBtn: Button
-    private lateinit var infobipVoiceSpinner: Spinner
+    private lateinit var infobipVoiceFilterRow: LinearLayout
+    private lateinit var infobipVoiceListBox: LinearLayout
     private lateinit var infobipVoiceInfoText: TextView
-    private lateinit var infobipPreviewBtn: Button
     private lateinit var infobipUploadSendBtn: Button
     private lateinit var infobipQueueStatusText: TextView
     private lateinit var infobipBulkAudioBtn: Button
     private lateinit var infobipBulkTtsBtn: Button
     private lateinit var infobipBulkStopBtn: Button
+    private lateinit var infobipSyncLogsBtn: Button
+    private lateinit var infobipFollowUpBtn: Button
+    private lateinit var infobipTemplateSpinner: Spinner
     private lateinit var serverFetchToQueueBtn: Button
     private var infobipVoiceItems: List<Recording> = emptyList()
+    private val infobipSelectedVoiceIds = LinkedHashSet<String>()
+    private var infobipVoiceFilter: String = "ALL"
+    private var infobipPreviewVoiceId: String? = null
+    private var infobipTemplates: List<ScriptTemplate> = emptyList()
+    private var syncingInfobipTpl = false
     @Volatile private var infobipPreviewPlaying = false
     @Volatile private var infobipBulkRunning = false
     @Volatile private var infobipBulkStopFlag = false
@@ -451,6 +460,7 @@ class MainActivity : Activity() {
             SubPage.SERVER_MODE -> {
                 Prefs.clearLegacyInfobipCallsConfig(this)
                 refreshInfobipVoices()
+                refreshInfobipTemplateSpinner()
                 refreshInfobipQueueStatus()
             }
             else -> {}
@@ -1750,6 +1760,19 @@ class MainActivity : Activity() {
         ) { pos ->
             ibLangs.getOrNull(pos)?.let { Prefs.putString(this, Prefs.INFOBIP_LANG, it.first) }
         }
+        label(infobipCard, "স্ক্রিপ্ট টেমপ্লেট (বাছলে মেসেজ ঘরে বসবে):", 12.5f, UiKit.TEXT_MUTED)
+        infobipTemplateSpinner = spinner(
+            infobipCard,
+            listOf("— টেমপ্লেট বাছুন —"),
+            0
+        ) { pos ->
+            if (syncingInfobipTpl || pos <= 0) return@spinner
+            val tpl = infobipTemplates.getOrNull(pos - 1) ?: return@spinner
+            infobipMsgField.setText(tpl.body)
+            Prefs.putString(this, Prefs.INFOBIP_MESSAGE, tpl.body)
+            toast("টেমপ্লেট বসেছে: ${tpl.title}")
+        }
+        refreshInfobipTemplateSpinner()
         infobipMsgField = field(
             infobipCard,
             "টেস্ট ভয়েস মেসেজ (বাংলা/English TTS)",
@@ -1892,67 +1915,37 @@ class MainActivity : Activity() {
         }
 
         UiKit.divider(this, infobipCard)
-        label(infobipCard, "🎙️ অ্যাপের তৈরি ভয়েস সরাসরি পাঠান (audioFileUrl):", 13f, UiKit.TEXT_PRIMARY)
+        label(infobipCard, "🎙️ আপলোডের আগে ভয়েস বাছাই ও শুনুন (একাধিক বাছাই সমর্থিত):", 13f, UiKit.TEXT_PRIMARY)
         label(
             infobipCard,
-            "কোনো Calls Configuration বা webhook লাগবে না। বাছাই করা রেকর্ডিং ফ্রি ও কার্ড-ফ্রি টেম্পোরারি হোস্টে (litterbox.catbox.moe, ১ ঘণ্টা পর অটো-ডিলিট) এলোমেলো নামে আপলোড হবে এবং কোনো API key সেখানে যাবে না। সমর্থিত: M4A/MP3/WAV/AAC/OGG (৪ MB-এর কম)।",
+            "কোনো Calls Configuration বা webhook লাগবে না। প্রতিটি ভয়েস ▶ দিয়ে আগে শুনে নিন। একাধিক ভয়েস টিক দিলে বাল্ক কলে পালাক্রমে (A/B) যাবে। ফ্রি টেম্পোরারি হোস্ট (litterbox.catbox.moe, ১ ঘণ্টা পর অটো-ডিলিট) — API key যাবে না। সমর্থিত: M4A/MP3/WAV/AAC/OGG (৪ MB-এর কম)।",
             11.5f,
             UiKit.TEXT_MUTED
         )
-        infobipVoiceSpinner = spinner(infobipCard, listOf("ভয়েস লোড হচ্ছে…"), 0) { pos ->
-            if (infobipPreviewPlaying) {
-                VoicePlayer.stop()
-                infobipPreviewPlaying = false
-                if (::infobipPreviewBtn.isInitialized) infobipPreviewBtn.text = "▶ ভয়েস শুনুন"
+        infobipVoiceFilterRow = UiKit.flowRow(this, infobipCard)
+        infobipVoiceListBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = UiKit.dp(this@MainActivity, 4)
+                bottomMargin = UiKit.dp(this@MainActivity, 4)
             }
-            updateInfobipVoiceInfo(pos)
         }
-        infobipVoiceInfoText = label(infobipCard, "ভয়েস বাছাই করুন…", 12f, UiKit.TEXT_MUTED)
+        infobipCard.addView(infobipVoiceListBox)
+        infobipVoiceInfoText = label(infobipCard, "ভয়েস লোড হচ্ছে…", 12f, UiKit.TEXT_MUTED)
         val ibVoicePrevRow = UiKit.buttonRow(this, infobipCard)
-        infobipPreviewBtn = btn(ibVoicePrevRow, "▶ ভয়েস শুনুন", UiKit.BtnStyle.PRIMARY, weight = 1f) {
-            if (infobipPreviewPlaying) {
-                VoicePlayer.stop()
-                infobipPreviewPlaying = false
-                infobipPreviewBtn.text = "▶ ভয়েস শুনুন"
-                return@btn
-            }
-            val selectedRec = infobipVoiceItems.getOrNull(infobipVoiceSpinner.selectedItemPosition)
-            if (selectedRec == null) {
-                toast("আগে একটি ভয়েস তৈরি বা ফোন থেকে বাছুন")
-                return@btn
-            }
-            val f = Recordings.file(this, selectedRec)
-            if (!f.exists() || f.length() <= 0L) {
-                toast("অডিও ফাইলটি পাওয়া যায়নি")
-                return@btn
-            }
-            infobipPreviewPlaying = true
-            infobipPreviewBtn.text = "⏹ থামান"
-            VoicePlayer.playPreview(
-                this,
-                VoiceSource.Rec(f, selectedRec.name),
-                AudioRouter.effectiveCallBoost(this, Prefs.getBool(this, Prefs.BOOST, true)),
-                done = {
-                    handler.post {
-                        infobipPreviewPlaying = false
-                        if (::infobipPreviewBtn.isInitialized) infobipPreviewBtn.text = "▶ ভয়েস শুনুন"
-                    }
-                },
-                error = { err ->
-                    handler.post {
-                        infobipPreviewPlaying = false
-                        if (::infobipPreviewBtn.isInitialized) infobipPreviewBtn.text = "▶ ভয়েস শুনুন"
-                        toast(err)
-                    }
-                }
-            )
-        }
         btn(ibVoicePrevRow, "📁 ফোন থেকে বাছুন", UiKit.BtnStyle.OUTLINE, weight = 1f) {
             val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                 type = "audio/*"
                 addCategory(Intent.CATEGORY_OPENABLE)
             }
             startActivityForResult(intent, REQ_IMPORT_AUDIO)
+        }
+        btn(ibVoicePrevRow, "🎙️ নতুন ভয়েস বানান", UiKit.BtnStyle.OUTLINE, weight = 1f) {
+            stopInfobipPreview()
+            selectTab(1)
         }
         btn(infobipCard, "↻ ভয়েস তালিকা রিফ্রেশ", UiKit.BtnStyle.OUTLINE) {
             refreshInfobipVoices()
@@ -1963,14 +1956,11 @@ class MainActivity : Activity() {
             "📤 বাছাই করা ভয়েস আপলোড ও Infobip কল পাঠান",
             UiKit.BtnStyle.TONAL
         ) {
-            if (infobipPreviewPlaying) {
-                VoicePlayer.stop()
-                infobipPreviewPlaying = false
-                infobipPreviewBtn.text = "▶ ভয়েস শুনুন"
-            }
-            val selectedRec = infobipVoiceItems.getOrNull(infobipVoiceSpinner.selectedItemPosition)
+            stopInfobipPreview()
+            val selectedRecs = getSelectedInfobipVoices()
+            val selectedRec = selectedRecs.firstOrNull()
             if (selectedRec == null) {
-                toast("আগে ভয়েস ট্যাবে একটি রেকর্ডিং বা AI ভয়েস তৈরি করুন")
+                toast("আগে তালিকা থেকে অন্তত একটি ভয়েস টিক দিন বা নতুন ভয়েস তৈরি করুন")
                 return@btn
             }
             val audioFile = Recordings.file(this, selectedRec)
@@ -2026,7 +2016,7 @@ class MainActivity : Activity() {
             infobipUploadSendBtn.text = "⏳ ভয়েস আপলোড ও কল চলছে…"
             infobipResultText.visibility = View.VISIBLE
             infobipResultText.setTextColor(UiKit.TEXT_SECONDARY)
-            infobipResultText.text = "১/৩ অডিও ফাইল আপলোড শুরু হচ্ছে…"
+            infobipResultText.text = "১/৩ অডিও ফাইল আপলোড শুরু হচ্ছে (${selectedRec.name})…"
 
             Thread {
                 try {
@@ -2045,6 +2035,7 @@ class MainActivity : Activity() {
                         }
                     )
                     val summary = "✅ ভয়েস কল পাঠানো হয়েছে (${res.statusName}): ${res.description}" +
+                        "\nভয়েস: ${selectedRec.name}" +
                         (if (res.messageId.isNotBlank()) "\nID: ${res.messageId}" else "") +
                         (if (res.audioFileUrl.isNotBlank()) "\nAudio URL (১ ঘণ্টা): ${res.audioFileUrl}" else "")
                     AppLog.add(this, "Infobip audioFileUrl কল সফল: ${res.statusName}")
@@ -2123,6 +2114,38 @@ class MainActivity : Activity() {
                 toast("চলতি ব্যাচ শেষ হলে বাল্ক থামবে…")
             }
         }.apply { isEnabled = false }
+        check(
+            infobipCard,
+            "👑 VIP বাইপাস (VIP নম্বর আগে কল হবে ও সময়ের গার্ড ছাড় পাবে)",
+            Prefs.INFOBIP_VIP_BYPASS,
+            true
+        )
+        check(
+            infobipCard,
+            "🔁 অটো ফলো-আপ (NO_ANSWER/BUSY/FAILED হলে ১ ঘণ্টা পর শিডিউল)",
+            Prefs.INFOBIP_AUTO_FOLLOWUP,
+            true
+        )
+        infobipSyncLogsBtn = btn(
+            infobipCard,
+            "📊 ডেলিভারি রিপোর্ট, দৈর্ঘ্য ও সারাংশ আনুন",
+            UiKit.BtnStyle.OUTLINE
+        ) {
+            syncInfobipDeliveryLogs()
+        }
+        infobipFollowUpBtn = btn(
+            infobipCard,
+            "🔁 বকেয়া ফলো-আপ নম্বর কিউতে পুনরায় যোগ করুন",
+            UiKit.BtnStyle.TONAL
+        ) {
+            requeueDueInfobipFollowUps()
+        }
+        label(
+            infobipCard,
+            "ℹ️ Infobip TTS লগ (গত ৪৮ ঘণ্টা) থেকে রিসিভ স্ট্যাটাস, কলের দৈর্ঘ্য ও কারণ জানা যায়। কাস্টমারের কথার লাইভ AI ট্রান্সক্রিপ্ট/সারাংশ শুধু SIM লাইভ AI মোডে পাওয়া যায়।",
+            12f,
+            UiKit.TEXT_MUTED
+        )
         refreshInfobipQueueStatus()
 
         val geminiCard = cardVecIcon(
@@ -3636,63 +3659,288 @@ class MainActivity : Activity() {
             }
             recordingsBox.addView(itemBox)
         }
-        if (::infobipVoiceSpinner.isInitialized) refreshInfobipVoices()
+        if (::infobipVoiceListBox.isInitialized) refreshInfobipVoices()
+    }
+
+    private fun saveInfobipSelectedVoices() {
+        Prefs.putString(this, Prefs.INFOBIP_SELECTED_VOICE_IDS, infobipSelectedVoiceIds.joinToString(","))
+    }
+
+    private fun getSelectedInfobipVoices(): List<Recording> =
+        infobipVoiceItems.filter { it.id in infobipSelectedVoiceIds }
+
+    private fun stopInfobipPreview() {
+        if (infobipPreviewPlaying) {
+            VoicePlayer.stop()
+            infobipPreviewPlaying = false
+            infobipPreviewVoiceId = null
+            if (::infobipVoiceListBox.isInitialized) renderInfobipVoiceList()
+        }
+    }
+
+    private fun infobipVoiceSourceGroup(source: String): String = when (source) {
+        "recorded" -> "REC"
+        "elevenlabs" -> "CLONE"
+        "gemini-tts", "ai-tts" -> "AI"
+        "imported" -> "IMP"
+        else -> "REC"
+    }
+
+    private fun infobipVoiceSourceLabel(source: String): String = when (source) {
+        "elevenlabs" -> "ক্লোন AI"
+        "gemini-tts" -> "Gemini AI"
+        "ai-tts" -> "AI ভয়েস"
+        "imported" -> "ইমপোর্ট"
+        else -> "রেকর্ড"
     }
 
     private fun refreshInfobipVoices() {
-        if (!::infobipVoiceSpinner.isInitialized) return
+        if (!::infobipVoiceListBox.isInitialized) return
         val items = Recordings.list(this)
         infobipVoiceItems = items
-        val labels = if (items.isEmpty()) {
-            listOf("কোনো ভয়েস সেভ নেই — ভয়েস ট্যাবে তৈরি করুন")
+        if (infobipSelectedVoiceIds.isEmpty()) {
+            val saved = Prefs.getString(this, Prefs.INFOBIP_SELECTED_VOICE_IDS, "")
+                .split(",").map { it.trim() }.filter { it.isNotEmpty() }
+            if (saved.isNotEmpty()) infobipSelectedVoiceIds.addAll(saved)
+        }
+        val validIds = items.map { it.id }.toSet()
+        infobipSelectedVoiceIds.retainAll(validIds)
+        if (infobipSelectedVoiceIds.isEmpty() && items.isNotEmpty()) {
+            val fallbackId = Prefs.getString(this, Prefs.RECORDING_ID, "")
+            val defaultItem = items.firstOrNull { it.id == fallbackId } ?: items.first()
+            infobipSelectedVoiceIds.add(defaultItem.id)
+            saveInfobipSelectedVoices()
+        }
+        renderInfobipVoiceList()
+    }
+
+    private fun renderInfobipVoiceList() {
+        if (!::infobipVoiceListBox.isInitialized || !::infobipVoiceFilterRow.isInitialized) return
+        val items = infobipVoiceItems
+        val filters = listOf(
+            "ALL" to "সব (${items.size})",
+            "REC" to "রেকর্ড (${items.count { infobipVoiceSourceGroup(it.source) == "REC" }})",
+            "AI" to "AI (${items.count { infobipVoiceSourceGroup(it.source) == "AI" }})",
+            "CLONE" to "ক্লোন (${items.count { infobipVoiceSourceGroup(it.source) == "CLONE" }})",
+            "IMP" to "ফোন (${items.count { infobipVoiceSourceGroup(it.source) == "IMP" }})"
+        )
+        infobipVoiceFilterRow.removeAllViews()
+        for ((key, lbl) in filters) {
+            val active = infobipVoiceFilter == key
+            val chip = TextView(this).apply {
+                text = lbl
+                textSize = 11.5f
+                typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                setTextColor(if (active) UiKit.PRIMARY_SOFT_TEXT else UiKit.TEXT_SECONDARY)
+                setPadding(UiKit.dp(this@MainActivity, 10), UiKit.dp(this@MainActivity, 6), UiKit.dp(this@MainActivity, 10), UiKit.dp(this@MainActivity, 6))
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    shape = android.graphics.drawable.GradientDrawable.RECTANGLE
+                    cornerRadius = UiKit.dp(this@MainActivity, 16).toFloat()
+                    setColor(if (active) UiKit.PRIMARY_SOFT else UiKit.SURFACE_SUBTLE)
+                    setStroke(UiKit.dp(this@MainActivity, 1), if (active) UiKit.PRIMARY else UiKit.BORDER)
+                }
+                minimumHeight = UiKit.dp(this@MainActivity, 36)
+                gravity = android.view.Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    rightMargin = UiKit.dp(this@MainActivity, 6)
+                    bottomMargin = UiKit.dp(this@MainActivity, 6)
+                }
+                setOnClickListener {
+                    infobipVoiceFilter = key
+                    renderInfobipVoiceList()
+                }
+            }
+            infobipVoiceFilterRow.addView(chip)
+        }
+
+        infobipVoiceListBox.removeAllViews()
+        val shown = if (infobipVoiceFilter == "ALL") items
+        else items.filter { infobipVoiceSourceGroup(it.source) == infobipVoiceFilter }
+
+        if (shown.isEmpty()) {
+            val emptyTv = TextView(this).apply {
+                text = if (items.isEmpty()) {
+                    "কোনো ভয়েস সেভ নেই — '📁 ফোন থেকে বাছুন' অথবা '🎙️ নতুন ভয়েস বানান' চাপুন।"
+                } else {
+                    "এই ক্যাটাগরিতে কোনো ভয়েস নেই — উপরে 'সব' বাছুন।"
+                }
+                textSize = 12f
+                setTextColor(UiKit.TEXT_MUTED)
+                setPadding(UiKit.dp(this@MainActivity, 12), UiKit.dp(this@MainActivity, 10), UiKit.dp(this@MainActivity, 12), UiKit.dp(this@MainActivity, 10))
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    shape = android.graphics.drawable.GradientDrawable.RECTANGLE
+                    cornerRadius = UiKit.dp(this@MainActivity, 10).toFloat()
+                    setColor(UiKit.SURFACE_SUBTLE)
+                    setStroke(UiKit.dp(this@MainActivity, 1), UiKit.BORDER)
+                }
+            }
+            infobipVoiceListBox.addView(emptyTv)
         } else {
-            items.map { rec ->
+            for (rec in shown) {
                 val f = Recordings.file(this, rec)
                 val ext = f.extension.uppercase().ifBlank { "AUDIO" }
                 val kb = (f.length() / 1024L).coerceAtLeast(1L)
-                "${rec.name} ($ext · ${kb} KB)"
+                val durSec = try {
+                    VoicePlayer.durationMs(VoiceSource.Rec(f, rec.name)) / 1000L
+                } catch (_: Exception) { 0L }
+                val srcBn = infobipVoiceSourceLabel(rec.source)
+                val readyErr = try { InfobipClient.validateAudioFile(f); null } catch (e: Exception) { e.message ?: "অডিও ঠিক নয়" }
+                val isSelected = rec.id in infobipSelectedVoiceIds
+                val isPlaying = infobipPreviewPlaying && infobipPreviewVoiceId == rec.id
+
+                val rowCard = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = android.view.Gravity.CENTER_VERTICAL
+                    setPadding(UiKit.dp(this@MainActivity, 8), UiKit.dp(this@MainActivity, 6), UiKit.dp(this@MainActivity, 8), UiKit.dp(this@MainActivity, 6))
+                    background = android.graphics.drawable.GradientDrawable().apply {
+                        shape = android.graphics.drawable.GradientDrawable.RECTANGLE
+                        cornerRadius = UiKit.dp(this@MainActivity, 10).toFloat()
+                        setColor(if (isSelected) UiKit.PRIMARY_SOFT else UiKit.SURFACE_SUBTLE)
+                        setStroke(
+                            UiKit.dp(this@MainActivity, if (isSelected) 2 else 1),
+                            if (isSelected) UiKit.PRIMARY else UiKit.BORDER
+                        )
+                    }
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = UiKit.dp(this@MainActivity, 6) }
+                }
+
+                val toggleSelection = {
+                    if (rec.id in infobipSelectedVoiceIds) {
+                        infobipSelectedVoiceIds.remove(rec.id)
+                    } else {
+                        infobipSelectedVoiceIds.add(rec.id)
+                    }
+                    saveInfobipSelectedVoices()
+                    renderInfobipVoiceList()
+                }
+
+                val cb = CheckBox(this).apply {
+                    isChecked = isSelected
+                    contentDescription = "${rec.name} বাছাই করুন"
+                    minimumWidth = UiKit.dp(this@MainActivity, 44)
+                    minimumHeight = UiKit.dp(this@MainActivity, 44)
+                    setOnClickListener { toggleSelection() }
+                }
+                rowCard.addView(cb)
+
+                val infoCol = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        leftMargin = UiKit.dp(this@MainActivity, 4)
+                        rightMargin = UiKit.dp(this@MainActivity, 6)
+                    }
+                    setOnClickListener { toggleSelection() }
+                }
+                val titleTv = TextView(this).apply {
+                    text = rec.name
+                    textSize = 13f
+                    typeface = if (isSelected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                    setTextColor(UiKit.TEXT_PRIMARY)
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                }
+                val metaTv = TextView(this).apply {
+                    val statusPart = if (readyErr == null) "✅ প্রস্তুত" else "⚠️ $readyErr"
+                    text = "$srcBn · $ext · ${durSec}s · ${kb} KB · $statusPart"
+                    textSize = 11f
+                    setTextColor(if (readyErr == null) UiKit.TEXT_SECONDARY else UiKit.WARN_TEXT)
+                }
+                infoCol.addView(titleTv)
+                infoCol.addView(metaTv)
+                rowCard.addView(infoCol)
+
+                val playBtn = Button(this).apply {
+                    text = if (isPlaying) "⏹" else "▶"
+                    contentDescription = if (isPlaying) "${rec.name} থামান" else "${rec.name} শুনুন"
+                    textSize = 14f
+                    setTextColor(if (isPlaying) UiKit.DANGER_TEXT else UiKit.PRIMARY_SOFT_TEXT)
+                    setPadding(0, 0, 0, 0)
+                    background = android.graphics.drawable.GradientDrawable().apply {
+                        shape = android.graphics.drawable.GradientDrawable.RECTANGLE
+                        cornerRadius = UiKit.dp(this@MainActivity, 8).toFloat()
+                        setColor(if (isPlaying) UiKit.DANGER_SOFT else UiKit.PRIMARY_SOFT)
+                        setStroke(UiKit.dp(this@MainActivity, 1), if (isPlaying) UiKit.DANGER else UiKit.PRIMARY)
+                    }
+                    layoutParams = LinearLayout.LayoutParams(
+                        UiKit.dp(this@MainActivity, 48),
+                        UiKit.dp(this@MainActivity, 48)
+                    )
+                    setOnClickListener {
+                        if (isPlaying) {
+                            stopInfobipPreview()
+                            return@setOnClickListener
+                        }
+                        if (!f.exists() || f.length() <= 0L) {
+                            toast("অডিও ফাইলটি পাওয়া যায়নি")
+                            return@setOnClickListener
+                        }
+                        VoicePlayer.stop()
+                        infobipPreviewPlaying = true
+                        infobipPreviewVoiceId = rec.id
+                        renderInfobipVoiceList()
+                        VoicePlayer.playPreview(
+                            this@MainActivity,
+                            VoiceSource.Rec(f, rec.name),
+                            AudioRouter.effectiveCallBoost(this@MainActivity, Prefs.getBool(this@MainActivity, Prefs.BOOST, true)),
+                            done = {
+                                handler.post {
+                                    if (infobipPreviewVoiceId == rec.id) {
+                                        infobipPreviewPlaying = false
+                                        infobipPreviewVoiceId = null
+                                        renderInfobipVoiceList()
+                                    }
+                                }
+                            },
+                            error = { err ->
+                                handler.post {
+                                    if (infobipPreviewVoiceId == rec.id) {
+                                        infobipPreviewPlaying = false
+                                        infobipPreviewVoiceId = null
+                                        renderInfobipVoiceList()
+                                    }
+                                    toast(err)
+                                }
+                            }
+                        )
+                    }
+                }
+                rowCard.addView(playBtn)
+                infobipVoiceListBox.addView(rowCard)
             }
         }
-        val adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, labels).apply {
-            setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
-        }
-        infobipVoiceSpinner.adapter = adapter
-        val selectedId = Prefs.getString(this, Prefs.RECORDING_ID, "")
-        val idx = items.indexOfFirst { it.id == selectedId }.coerceAtLeast(0)
-        if (items.isNotEmpty()) infobipVoiceSpinner.setSelection(idx)
-        updateInfobipVoiceInfo(idx)
+        updateInfobipVoiceSummary()
     }
 
-    private fun updateInfobipVoiceInfo(pos: Int) {
+    private fun updateInfobipVoiceSummary() {
         if (!::infobipVoiceInfoText.isInitialized) return
-        val rec = infobipVoiceItems.getOrNull(pos)
-        if (rec == null) {
-            infobipVoiceInfoText.setTextColor(UiKit.TEXT_MUTED)
-            infobipVoiceInfoText.text = "কোনো ভয়েস সেভ নেই — '📁 ফোন থেকে বাছুন' অথবা ভয়েস ট্যাবে রেকর্ড/AI ভয়েস তৈরি করুন।"
+        val selected = getSelectedInfobipVoices()
+        if (selected.isEmpty()) {
+            infobipVoiceInfoText.setTextColor(UiKit.WARN_TEXT)
+            infobipVoiceInfoText.text = "⚠️ কোনো ভয়েস বাছাই করা হয়নি — উপরের তালিকা থেকে ১ বা একাধিক ভয়েস টিক দিন।"
             return
         }
-        val f = Recordings.file(this, rec)
-        val ext = f.extension.lowercase()
-        val kb = (f.length() / 1024L).coerceAtLeast(1L)
-        val durSec = try {
-            VoicePlayer.durationMs(VoiceSource.Rec(f, rec.name)) / 1000L
-        } catch (_: Exception) { 0L }
-        val srcBn = when (rec.source) {
-            "elevenlabs" -> "ক্লোন AI"
-            "gemini-tts" -> "Gemini AI"
-            "ai-tts" -> "AI ভয়েস"
-            "imported" -> "ইমপোর্ট"
-            else -> "রেকর্ড"
+        val bad = selected.count {
+            try { InfobipClient.validateAudioFile(Recordings.file(this, it)); false } catch (_: Exception) { true }
         }
-        val checkMsg = try {
-            InfobipClient.validateAudioFile(f)
-            "✅ Infobip-এর জন্য প্রস্তুত"
-        } catch (e: Exception) {
-            "⚠️ ${e.message ?: "অডিও ফাইল ঠিক নয়"}"
+        if (selected.size == 1) {
+            val r = selected.first()
+            infobipVoiceInfoText.setTextColor(if (bad == 0) UiKit.PRIMARY_SOFT_TEXT else UiKit.WARN_TEXT)
+            infobipVoiceInfoText.text = if (bad == 0) {
+                "✅ বাছাই করা (১টি): ${r.name} — একক কল ও বাল্কে এটাই যাবে"
+            } else {
+                "⚠️ বাছাই করা: ${r.name} (ফাইলটি Infobip সীমার বাইরে)"
+            }
+        } else {
+            infobipVoiceInfoText.setTextColor(if (bad == 0) UiKit.PRIMARY_SOFT_TEXT else UiKit.WARN_TEXT)
+            val badPart = if (bad > 0) " · ⚠️ ${bad}টি অযোগ্য" else ""
+            infobipVoiceInfoText.text = "✅ বাছাই করা (${selected.size}টি): একক কলে '${selected.first().name}', বাল্কে ${selected.size}টি পালাক্রমে (A/B) যাবে$badPart"
         }
-        val ready = checkMsg.startsWith("✅")
-        infobipVoiceInfoText.setTextColor(if (ready) UiKit.PRIMARY_SOFT_TEXT else UiKit.WARN_TEXT)
-        infobipVoiceInfoText.text = "$srcBn · ${ext.uppercase()} · ${durSec}s · ${kb} KB — $checkMsg"
     }
 
     private fun refreshInfobipQueueStatus() {
@@ -3705,8 +3953,226 @@ class MainActivity : Activity() {
             n != null && n !in dncSet
         }
         val rejected = entries.count { it.status == EntryStatus.FAILED || it.status == EntryStatus.REJECTED }
+        val maxRounds = Prefs.getInt(this, Prefs.FOLLOWUP_ROUNDS, 2).coerceIn(1, 5)
+        val nowMs = System.currentTimeMillis()
+        val dueFollowUps = entries.count { FollowUp.isDue(it, nowMs, maxRounds, paused = false) }
+        val scheduledFollowUps = entries.count { it.followUpAtMs > nowMs && it.followUpRoundsDone < maxRounds }
+        val fuPart = if (dueFollowUps > 0 || scheduledFollowUps > 0) {
+            " · ফলো-আপ বকেয়া: ${dueFollowUps}টি (নির্ধারিত: ${scheduledFollowUps}টি)"
+        } else ""
         infobipQueueStatusText.text =
-            "মোট কিউ: ${entries.size}টি · অপেক্ষমাণ: ${pending.size}টি · Infobip-এর জন্য বৈধ (DNC বাদ): ${eligible}টি · ব্যর্থ: ${rejected}টি"
+            "মোট কিউ: ${entries.size}টি · অপেক্ষমাণ: ${pending.size}টি · Infobip-এর জন্য বৈধ (DNC বাদ): ${eligible}টি · ব্যর্থ: ${rejected}টি$fuPart"
+    }
+
+    private fun refreshInfobipTemplateSpinner() {
+        if (!::infobipTemplateSpinner.isInitialized) return
+        val list = TemplateStore.all(this)
+        infobipTemplates = list
+        val labels = listOf("— টেমপ্লেট বাছুন (${list.size}টি) —") + list.map { it.title }
+        syncingInfobipTpl = true
+        val adapter = android.widget.ArrayAdapter(this, android.R.layout.simple_spinner_item, labels)
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        infobipTemplateSpinner.adapter = adapter
+        infobipTemplateSpinner.setSelection(0, false)
+        syncingInfobipTpl = false
+    }
+
+    private fun syncInfobipDeliveryLogs() {
+        if (infobipBulkRunning) { toast("বাল্ক ক্যাম্পেইন চলাকালীন রিপোর্ট আনা যাবে না"); return }
+        val baseInput = infobipBaseUrlField.text.toString().trim()
+        val typedKey = infobipApiKeyField.text.toString().trim()
+        val candidateKey = if (typedKey.isNotEmpty()) typedKey else SecureStore.infobipKey(this)
+        val base = InfobipClient.normalizeBaseUrl(baseInput)
+        if (base == null) {
+            val msg = "❌ ভুল Base URL — শুধু https://xxxx.api.infobip.com অনুমোদিত"
+            infobipResultText.visibility = View.VISIBLE
+            infobipResultText.setTextColor(UiKit.WARN_TEXT)
+            infobipResultText.text = msg
+            toast("Base URL ঠিক নয়")
+            return
+        }
+        if (candidateKey.isEmpty()) {
+            val msg = "❌ আগে Infobip API key বসান বা পেস্ট করুন"
+            infobipResultText.visibility = View.VISIBLE
+            infobipResultText.setTextColor(UiKit.WARN_TEXT)
+            infobipResultText.text = msg
+            toast("Infobip API key নেই")
+            return
+        }
+
+        val snapshot = QueueStore.load(this)
+        val msgIds = snapshot.mapNotNull { InfobipClient.extractMessageId(it.note) }.distinct().take(50)
+        setInfobipControlsEnabled(enabled = false, bulkActive = false)
+        infobipResultText.visibility = View.VISIBLE
+        infobipResultText.setTextColor(UiKit.TEXT_SECONDARY)
+        infobipResultText.text = "⏳ Infobip ডেলিভারি রিপোর্ট ও দৈর্ঘ্য আনা হচ্ছে…"
+
+        Thread {
+            try {
+                val logs = InfobipClient.fetchVoiceLogs(
+                    baseUrlRaw = base,
+                    apiKey = candidateKey,
+                    messageIds = msgIds,
+                    limit = 100
+                )
+                val logByMsgId = logs.filter { it.messageId.isNotBlank() }.associateBy { it.messageId }
+                val logByTo = logs.filter { it.to.isNotBlank() }.associateBy { it.to }
+                val nowMs = System.currentTimeMillis()
+                val autoFollowUp = Prefs.getBool(this, Prefs.INFOBIP_AUTO_FOLLOWUP, true)
+                val guardOn = Prefs.getBool(this, Prefs.CALLING_HOURS_GUARD, true)
+                val maxRounds = Prefs.getInt(this, Prefs.FOLLOWUP_ROUNDS, 2).coerceIn(1, 5)
+                val terminalStatuses = setOf(
+                    EntryStatus.ANSWERED, EntryStatus.NO_ANSWER, EntryStatus.BUSY,
+                    EntryStatus.REJECTED, EntryStatus.FAILED
+                )
+
+                val entries = QueueStore.load(this)
+                var matched = 0
+                var answeredCount = 0
+                var totalDurationSec = 0L
+                var noAnswerCount = 0
+                var busyCount = 0
+                var failedCount = 0
+                var scheduledFuCount = 0
+                val sampleLines = ArrayList<String>()
+
+                for (entry in entries) {
+                    val existingId = InfobipClient.extractMessageId(entry.note)
+                    val norm = InfobipClient.normalizeBdMobile(entry.phone)
+                    val log = when {
+                        existingId != null -> logByMsgId[existingId]
+                        (entry.status == EntryStatus.UNKNOWN || entry.status == EntryStatus.PENDING) && norm != null ->
+                            logByTo[norm]
+                        else -> null
+                    } ?: continue
+
+                    matched++
+                    val prevStatus = entry.status
+                    entry.status = log.mappedStatus
+                    if (log.durationSec > 0L) entry.durationSec = log.durationSec
+                    if (log.mappedStatus == EntryStatus.ANSWERED && entry.answeredAtMs == 0L) {
+                        entry.answeredAtMs = nowMs
+                    }
+                    entry.disconnectCause = log.errorName.ifBlank { log.statusName }
+                    entry.updatedAtMs = nowMs
+                    val keptId = log.messageId.ifBlank { existingId.orEmpty() }
+                    val idSuffix = if (keptId.isNotBlank()) " · ID: $keptId" else ""
+                    entry.note = "${log.summaryBn}$idSuffix"
+
+                    if (prevStatus == EntryStatus.UNKNOWN || prevStatus == EntryStatus.PENDING) {
+                        if (log.mappedStatus in terminalStatuses) {
+                            DailyStats.record(this, log.mappedStatus == EntryStatus.ANSWERED, log.durationSec)
+                        }
+                    }
+
+                    when (log.mappedStatus) {
+                        EntryStatus.ANSWERED -> {
+                            answeredCount++
+                            totalDurationSec += log.durationSec
+                            entry.followUpAtMs = 0L
+                        }
+                        EntryStatus.NO_ANSWER -> noAnswerCount++
+                        EntryStatus.BUSY -> busyCount++
+                        EntryStatus.FAILED, EntryStatus.REJECTED -> failedCount++
+                        else -> {}
+                    }
+
+                    if (autoFollowUp &&
+                        log.mappedStatus in setOf(EntryStatus.NO_ANSWER, EntryStatus.BUSY, EntryStatus.FAILED, EntryStatus.REJECTED) &&
+                        entry.followUpRoundsDone < maxRounds &&
+                        entry.followUpAtMs == 0L
+                    ) {
+                        entry.followUpAtMs = FollowUp.applyCallingHours(nowMs + 3_600_000L, guardOn)
+                        scheduledFuCount++
+                    }
+
+                    if (sampleLines.size < 5) {
+                        val labelName = entry.name.ifBlank { entry.phone }
+                        sampleLines.add("• $labelName: ${log.summaryBn}")
+                    }
+                }
+
+                if (matched > 0) QueueStore.save(this)
+                AppLog.add(this, "Infobip লগ সিঙ্ক: মোট ${logs.size}, মিল ${matched}, রিসিভ ${answeredCount} (${totalDurationSec}s), ফলো-আপ ${scheduledFuCount}")
+                val detailBlock = if (sampleLines.isNotEmpty()) "\n" + sampleLines.joinToString("\n") else ""
+                val reportText = buildString {
+                    append("📊 Infobip রিপোর্ট সিঙ্ক সম্পন্ন (গত ৪৮ ঘণ্টা)")
+                    append("\n• লগ পাওয়া গেছে: ${logs.size}টি · কিউর সাথে মিলেছে: ${matched}টি")
+                    append("\n• রিসিভ হয়েছে: ${answeredCount}টি (মোট কথা: ${totalDurationSec} সেকেন্ড)")
+                    append("\n• রিসিভ হয়নি: ${noAnswerCount}টি · ব্যস্ত: ${busyCount}টি · ব্যর্থ/রিজেক্ট: ${failedCount}টি")
+                    if (scheduledFuCount > 0) append("\n• অটো ফলো-আপ শিডিউল হয়েছে: ${scheduledFuCount}টি")
+                    append(detailBlock)
+                    append("\nℹ️ এটি ডেলিভারি রিপোর্ট সারাংশ; কাস্টমারের কথার লাইভ AI ট্রান্সক্রিপ্ট নয়।")
+                }
+
+                handler.post {
+                    if (typedKey.isNotEmpty()) {
+                        SecureStore.saveInfobipKey(this, candidateKey)
+                        infobipApiKeyField.setText("")
+                        val tail = if (candidateKey.length >= 4) candidateKey.takeLast(4) else ""
+                        val maskNote = if (tail.isNotEmpty()) " (••••$tail)" else ""
+                        infobipKeyStatus.text = "✅ Infobip API key সেভ আছে (এনক্রিপ্টেড)$maskNote"
+                        infobipKeyStatus.setTextColor(UiKit.PRIMARY_SOFT_TEXT)
+                    }
+                    Prefs.putString(this, Prefs.INFOBIP_BASE_URL, base)
+                    setInfobipControlsEnabled(enabled = true, bulkActive = false)
+                    infobipResultText.setTextColor(UiKit.PRIMARY_SOFT_TEXT)
+                    infobipResultText.text = reportText
+                    refreshProgress()
+                    refreshInfobipQueueStatus()
+                    toast("রিপোর্ট সিঙ্ক সম্পন্ন: ${matched}টি আপডেট")
+                }
+            } catch (e: Exception) {
+                val safeErr = InfobipClient.sanitizeErrorDetail(e.message ?: "লগ আনা যায়নি", candidateKey)
+                AppLog.add(this, "Infobip লগ সিঙ্ক ব্যর্থ: $safeErr")
+                handler.post {
+                    setInfobipControlsEnabled(enabled = true, bulkActive = false)
+                    infobipResultText.setTextColor(UiKit.WARN_TEXT)
+                    infobipResultText.text = "❌ $safeErr"
+                    toast(safeErr)
+                }
+            }
+        }.start()
+    }
+
+    private fun requeueDueInfobipFollowUps() {
+        if (infobipBulkRunning) { toast("বাল্ক ক্যাম্পেইন চলাকালীন ফলো-আপ কিউ করা যাবে না"); return }
+        val entries = QueueStore.load(this)
+        val maxRounds = Prefs.getInt(this, Prefs.FOLLOWUP_ROUNDS, 2).coerceIn(1, 5)
+        val nowMs = System.currentTimeMillis()
+        var requeued = 0
+        for (e in entries) {
+            if (FollowUp.isDue(e, nowMs, maxRounds, paused = false)) {
+                e.status = EntryStatus.PENDING
+                e.followUpRoundsDone += 1
+                e.followUpAtMs = 0L
+                e.updatedAtMs = nowMs
+                e.note = "ফলো-আপ রাউন্ড ${e.followUpRoundsDone} (Infobip)"
+                requeued++
+            }
+        }
+        if (requeued > 0) {
+            QueueStore.save(this)
+            refreshProgress()
+            refreshInfobipQueueStatus()
+            val msg = "🔁 ${requeued}টি বকেয়া ফলো-আপ নম্বর PENDING কিউতে যোগ হয়েছে — এখন বাল্ক বাটন চাপুন"
+            infobipResultText.visibility = View.VISIBLE
+            infobipResultText.setTextColor(UiKit.PRIMARY_SOFT_TEXT)
+            infobipResultText.text = msg
+            toast("${requeued}টি ফলো-আপ কিউতে যোগ হয়েছে")
+        } else {
+            val nextMs = FollowUp.nextDueMs(entries, maxRounds)
+            val msg = if (nextMs != null) {
+                val fmt = java.text.SimpleDateFormat("hh:mm a", java.util.Locale.US).format(java.util.Date(nextMs))
+                "এখন কোনো বকেয়া ফলো-আপ নেই। পরবর্তী নির্ধারিত সময়: $fmt"
+            } else {
+                "কোনো ফলো-আপ নম্বর নির্ধারিত নেই (আগে ডেলিভারি রিপোর্ট সিঙ্ক করুন)"
+            }
+            toast(msg)
+            infobipResultText.visibility = View.VISIBLE
+            infobipResultText.setTextColor(UiKit.TEXT_SECONDARY)
+            infobipResultText.text = msg
+        }
     }
 
     private fun fetchServerOrdersToQueue() {
@@ -3772,6 +4238,8 @@ class MainActivity : Activity() {
         if (::infobipUploadSendBtn.isInitialized) infobipUploadSendBtn.isEnabled = enabled
         if (::infobipBulkAudioBtn.isInitialized) infobipBulkAudioBtn.isEnabled = enabled
         if (::infobipBulkTtsBtn.isInitialized) infobipBulkTtsBtn.isEnabled = enabled
+        if (::infobipSyncLogsBtn.isInitialized) infobipSyncLogsBtn.isEnabled = enabled
+        if (::infobipFollowUpBtn.isInitialized) infobipFollowUpBtn.isEnabled = enabled
         if (::infobipBulkStopBtn.isInitialized) infobipBulkStopBtn.isEnabled = bulkActive
     }
 
@@ -3784,14 +4252,12 @@ class MainActivity : Activity() {
             return
         }
 
-        val selectedRec = if (useRecordedVoice) {
-            infobipVoiceItems.getOrNull(infobipVoiceSpinner.selectedItemPosition)
-        } else null
-        if (useRecordedVoice && selectedRec == null) {
-            toast("আগে ভয়েস ট্যাবে একটি রেকর্ডিং বা AI ভয়েস তৈরি করুন")
+        val selectedRecs = if (useRecordedVoice) getSelectedInfobipVoices() else emptyList()
+        if (useRecordedVoice && selectedRecs.isEmpty()) {
+            toast("আগে তালিকা থেকে অন্তত একটি ভয়েস টিক দিন বা নতুন ভয়েস তৈরি করুন")
             return
         }
-        val audioFile = selectedRec?.let { Recordings.file(this, it) }
+        val audioFiles = selectedRecs.map { Recordings.file(this, it) }
 
         val baseInput = infobipBaseUrlField.text.toString().trim()
         val typedKey = infobipApiKeyField.text.toString().trim()
@@ -3804,7 +4270,7 @@ class MainActivity : Activity() {
         )
         val retryEnabled = Prefs.getBool(this, Prefs.INFOBIP_RETRY_ENABLED, false)
 
-        // Validate base URL, key, optional From, and audio/text BEFORE saving or confirming
+        // Validate base URL, key, optional From, and all selected audio files BEFORE saving or confirming
         val req = try {
             val r = InfobipClient.validateRequest(
                 baseUrlRaw = baseInput,
@@ -3815,7 +4281,7 @@ class MainActivity : Activity() {
                 languageRaw = lang,
                 audioFileUrlRaw = ""
             )
-            if (audioFile != null) InfobipClient.validateAudioFile(audioFile)
+            for (af in audioFiles) InfobipClient.validateAudioFile(af)
             r
         } catch (e: Exception) {
             val errMsg = "❌ ${e.message ?: "তথ্য সঠিক নয়"}"
@@ -3835,17 +4301,36 @@ class MainActivity : Activity() {
             return
         }
 
+        val vipBypass = Prefs.getBool(this, Prefs.INFOBIP_VIP_BYPASS, true)
+        val vipSet = if (vipBypass) VipStore.load(this) else emptySet()
+        val eligiblePhones = pendingEntries.mapNotNull { InfobipClient.normalizeBdMobile(it.phone) }
+            .distinct().filter { it !in dncNorm }
+        val vipCount = if (vipBypass && vipSet.isNotEmpty()) {
+            eligiblePhones.count { VipBypassLogic.isVip(it, vipSet) }
+        } else 0
+        val allEligibleAreVip = vipBypass && vipCount > 0 && vipCount == eligiblePhones.size
+
         val nowCal = java.util.Calendar.getInstance()
         val hour = nowCal.get(java.util.Calendar.HOUR_OF_DAY)
-        val offHoursWarn = if (hour < 9 || hour >= 21) "\n⚠️ এখন সকাল ৯টা–রাত ৯টার বাইরে।" else ""
+        val offHoursWarn = when {
+            hour in 9 until 21 -> ""
+            allEligibleAreVip -> "\n👑 সব নম্বর VIP — সময়ের গার্ড বাইপাস করা হচ্ছে।"
+            vipCount > 0 -> "\n⚠️ এখন সকাল ৯টা–রাত ৯টার বাইরে (VIP ${vipCount}টি আগে কল হবে)।"
+            else -> "\n⚠️ এখন সকাল ৯টা–রাত ৯টার বাইরে।"
+        }
+        val vipInfo = if (vipCount > 0) "\n• VIP অগ্রাধিকার: ${vipCount}টি (তালিকার সামনে)" else ""
         val retryWarn = if (retryEnabled) "\n⚠️ রিট্রাই চালু আছে — রিং না হলে অতিরিক্ত কল কোটা খরচ হবে।" else ""
         val modeDesc = if (useRecordedVoice) {
-            "ভয়েস ফাইল: ${selectedRec?.name} (একবার আপলোড → ১ ঘণ্টা অটো-ডিলিট)"
+            if (selectedRecs.size == 1) {
+                "ভয়েস ফাইল: ${selectedRecs.first().name} (একবার আপলোড → ১ ঘণ্টা অটো-ডিলিট)"
+            } else {
+                "মাল্টি-ভয়েস (${selectedRecs.size}টি পালাক্রমে A/B): ${selectedRecs.joinToString(", ") { it.name }}"
+            }
         } else {
             "TTS ভাষা: $lang ({name} সহ পার্সোনালাইজড)"
         }
         confirm(
-            "Infobip বাল্ক ক্যাম্পেইন নিশ্চিত করুন:\n• নম্বর: ${validCount}টি (DNC বাদ)\n• মাধ্যম: $modeDesc\n• ফ্রি ট্রায়ালে প্রতিটি কল কোটা খরচ করবে ও শুধু ভেরিফাই করা নম্বরে যাবে।$retryWarn$offHoursWarn"
+            "Infobip বাল্ক ক্যাম্পেইন নিশ্চিত করুন:\n• নম্বর: ${validCount}টি (DNC বাদ)$vipInfo\n• মাধ্যম: $modeDesc\n• ফ্রি ট্রায়ালে প্রতিটি কল কোটা খরচ করবে ও শুধু ভেরিফাই করা নম্বরে যাবে।$retryWarn$offHoursWarn"
         ) {
             if (typedKey.isNotEmpty()) {
                 SecureStore.saveInfobipKey(this, req.apiKey)
@@ -3861,9 +4346,12 @@ class MainActivity : Activity() {
             if (!useRecordedVoice) Prefs.putString(this, Prefs.INFOBIP_MESSAGE, msgTemplate)
             Prefs.clearLegacyInfobipCallsConfig(this)
 
-            val recipients = pendingEntries.map {
+            val rawRecipients = pendingEntries.map {
                 InfobipClient.BulkRecipient(name = it.name, phone = it.phone, note = it.note)
             }
+            val recipients = if (vipBypass && vipSet.isNotEmpty()) {
+                InfobipClient.prioritizeVipRecipients(rawRecipients, vipSet).first
+            } else rawRecipients
             val retryCfg = InfobipClient.CallRetryConfig(retryEnabled = retryEnabled)
             infobipBulkRunning = true
             infobipBulkStopFlag = false
@@ -3881,7 +4369,7 @@ class MainActivity : Activity() {
                         recipients = recipients,
                         textTemplate = if (useRecordedVoice) "" else msgTemplate,
                         language = req.language,
-                        audioFile = audioFile,
+                        audioFiles = audioFiles,
                         dncNumbers = dncSet,
                         retryConfig = retryCfg,
                         shouldStop = { infobipBulkStopFlag },
@@ -3915,9 +4403,13 @@ class MainActivity : Activity() {
                     }
                     if (updated > 0) QueueStore.save(this)
                     val statusHead = if (campaign.cancelled) "⏹ বাল্ক থামানো হয়েছে" else "✅ বাল্ক সম্পন্ন"
+                    val urlsNote = when {
+                        campaign.audioFileUrls.size > 1 -> "\n• ব্যবহৃত ভয়েস: ${campaign.audioFileUrls.size}টি (পালাক্রমে A/B, ১ ঘণ্টা পর অটো-ডিলিট)"
+                        campaign.audioFileUrl.isNotBlank() -> "\n• Audio URL (১ ঘণ্টা): ${campaign.audioFileUrl}"
+                        else -> ""
+                    }
                     val summary = "$statusHead\n• পাঠানো হয়েছে: ${campaign.sentCount}টি\n• প্রত্যাখ্যাত: ${campaign.rejectedCount}টি" +
-                        "\n• বাদ (DNC): ${campaign.skippedDnc}টি · ভুল: ${campaign.skippedInvalid}টি" +
-                        if (campaign.audioFileUrl.isNotBlank()) "\n• Audio URL (১ ঘণ্টা): ${campaign.audioFileUrl}" else ""
+                        "\n• বাদ (DNC): ${campaign.skippedDnc}টি · ভুল: ${campaign.skippedInvalid}টি$urlsNote"
                     AppLog.add(this, "Infobip বাল্ক: সফল ${campaign.sentCount}, ব্যর্থ ${campaign.rejectedCount}, DNC ${campaign.skippedDnc}")
                     handler.post {
                         if (campaign.audioFileUrl.isNotBlank()) {
@@ -4725,6 +5217,8 @@ class MainActivity : Activity() {
             Recordings.add(this, rec)
             Prefs.putString(this, Prefs.RECORDING_ID, rec.id)
             Prefs.putString(this, Prefs.VOICE_SOURCE, "REC")
+            infobipSelectedVoiceIds.add(rec.id)
+            saveInfobipSelectedVoices()
             AppLog.add(this, "অডিও ইমপোর্ট: $displayName")
             toast("অডিও ইমপোর্ট হয়েছে")
             refreshRecordings()

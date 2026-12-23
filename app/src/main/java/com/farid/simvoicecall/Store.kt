@@ -104,6 +104,9 @@ object Prefs {
     const val INFOBIP_AUDIO_URL = "infobipAudioUrl"
     const val INFOBIP_MESSAGE = "infobipMessage"
     const val INFOBIP_RETRY_ENABLED = "infobipRetryEnabled"
+    const val INFOBIP_VIP_BYPASS = "infobipVipBypass"
+    const val INFOBIP_AUTO_FOLLOWUP = "infobipAutoFollowup"
+    const val INFOBIP_SELECTED_VOICE_IDS = "infobipSelectedVoiceIds"
     const val LEGACY_INFOBIP_CALLS_CONFIG_ID = "infobipCallsConfigId"
 
     /** পুরোনো Calls API-এর ক্যাশ করা config ID মুছে ফেলে। */

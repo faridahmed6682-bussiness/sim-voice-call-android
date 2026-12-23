@@ -6,6 +6,8 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.app.NotificationManager
 import android.app.role.RoleManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -160,6 +162,7 @@ class MainActivity : Activity() {
     private lateinit var infobipKeyStatus: TextView
     private lateinit var infobipFromField: EditText
     private lateinit var infobipToField: EditText
+    private lateinit var infobipLangSpinner: Spinner
     private lateinit var infobipAudioUrlField: EditText
     private lateinit var infobipMsgField: EditText
     private lateinit var infobipResultText: TextView
@@ -1621,23 +1624,61 @@ class MainActivity : Activity() {
             12f,
             if (SecureStore.hasInfobipKey(this)) UiKit.PRIMARY_SOFT_TEXT else UiKit.TEXT_MUTED
         )
+        btn(infobipCard, "⚡ সব ঠিক করে দাও (এক ট্যাপ সেটআপ)", UiKit.BtnStyle.TONAL) {
+            infobipBaseUrlField.setText("https://4kp1l8.api.infobip.com")
+            infobipFromField.setText("")
+            infobipToField.setText("8801636410157")
+            infobipLangSpinner.setSelection(0)
+            Prefs.putString(this, Prefs.INFOBIP_LANG, "bn")
+            toast("URL, To ও বাংলা সেট হয়েছে — এবার API key পেস্ট করে টেস্ট কল দিন")
+        }
+        fun copyInfobipText(labelBn: String, text: String) {
+            val clean = text.trim()
+            if (clean.isEmpty()) { toast("$labelBn খালি আছে"); return }
+            val cm = getSystemService(ClipboardManager::class.java)
+            cm?.setPrimaryClip(ClipData.newPlainText(labelBn, clean))
+            toast("$labelBn কপি হয়েছে")
+        }
         infobipBaseUrlField = field(
             infobipCard,
-            "Infobip Base URL (যেমন https://xxxxx.api.infobip.com)",
+            "Infobip Base URL (শুধু https://xxxx.api.infobip.com)",
             Prefs.getString(this, Prefs.INFOBIP_BASE_URL, "")
         )
+        val ibUrlRow = UiKit.buttonRow(this, infobipCard)
+        btn(ibUrlRow, "📋 URL কপি", UiKit.BtnStyle.OUTLINE, weight = 1f) {
+            copyInfobipText("Base URL", infobipBaseUrlField.text.toString())
+        }
         infobipApiKeyField = field(
             infobipCard,
             if (SecureStore.hasInfobipKey(this)) "নতুন Infobip API key (বদলাতে লিখুন)"
             else "Infobip API key",
             password = true
         )
+        btn(infobipCard, "📋 ক্লিপবোর্ড থেকে API key পেস্ট ও সেভ", UiKit.BtnStyle.OUTLINE) {
+            val cm = getSystemService(ClipboardManager::class.java)
+            val pasted = cm?.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()?.trim().orEmpty()
+            if (pasted.isEmpty()) {
+                toast("ক্লিপবোর্ডে কোনো API key পাওয়া যায়নি")
+                return@btn
+            }
+            if (pasted.length < 8 || pasted.any { it.isWhitespace() }) {
+                toast("ক্লিপবোর্ডের লেখাটি বৈধ API key মনে হচ্ছে না (কোনো স্পেস ছাড়া শুধু key কপি করুন)")
+                return@btn
+            }
+            SecureStore.saveInfobipKey(this, pasted)
+            infobipApiKeyField.setText("")
+            val tail = if (pasted.length >= 4) pasted.takeLast(4) else ""
+            val maskNote = if (tail.isNotEmpty()) " (••••$tail)" else ""
+            infobipKeyStatus.text = "✅ Infobip API key সেভ আছে (এনক্রিপ্টেড)$maskNote"
+            infobipKeyStatus.setTextColor(UiKit.PRIMARY_SOFT_TEXT)
+            toast("API key এনক্রিপ্টেড সেভ হয়েছে$maskNote")
+        }
         val ibKeyRow = UiKit.buttonRow(this, infobipCard)
         btn(ibKeyRow, "API key ও URL সেভ", UiKit.BtnStyle.TONAL, weight = 1f) {
             val baseRaw = infobipBaseUrlField.text.toString().trim()
             val normalizedBase = InfobipClient.normalizeBaseUrl(baseRaw)
             if (normalizedBase == null) {
-                toast("সঠিক https:// Infobip Base URL লিখুন")
+                toast("ভুল Base URL — শুধু https://xxxx.api.infobip.com অনুমোদিত")
                 return@btn
             }
             Prefs.putString(this, Prefs.INFOBIP_BASE_URL, normalizedBase)
@@ -1649,7 +1690,7 @@ class MainActivity : Activity() {
             }
             val hasKey = SecureStore.hasInfobipKey(this)
             infobipKeyStatus.text = if (hasKey) "✅ Infobip API key সেভ আছে (এনক্রিপ্টেড)"
-            else "Base URL সেভ হয়েছে — এবার API key লিখুন"
+            else "Base URL সেভ হয়েছে — এবার API key লিখুন বা পেস্ট করুন"
             infobipKeyStatus.setTextColor(if (hasKey) UiKit.PRIMARY_SOFT_TEXT else UiKit.WARN_TEXT)
             toast(if (hasKey) "Infobip সেটিংস সেভ হয়েছে" else "Base URL সেভ হয়েছে, API key বাকি")
         }
@@ -1662,18 +1703,22 @@ class MainActivity : Activity() {
         }
         infobipFromField = field(
             infobipCard,
-            "From নম্বর / Sender (আবশ্যিক — পোর্টালে পাবেন, যেমন 442032864231)",
+            "From নম্বর (ঐচ্ছিক — ট্রায়ালে খালি রাখুন)",
             Prefs.getString(this, Prefs.INFOBIP_FROM, "")
         )
         infobipToField = field(
             infobipCard,
-            "To নম্বর (ভেরিফাই করা নম্বর, যেমন 017XXXXXXXX)",
+            "To নম্বর (ভেরিফাই করা BD নম্বর, যেমন 017XXXXXXXX)",
             Prefs.getString(this, Prefs.INFOBIP_TO, "")
         )
+        val ibToRow = UiKit.buttonRow(this, infobipCard)
+        btn(ibToRow, "📋 To কপি", UiKit.BtnStyle.OUTLINE, weight = 1f) {
+            copyInfobipText("To নম্বর", infobipToField.text.toString())
+        }
         label(infobipCard, "ভয়েস ভাষা (TTS):", 13f, UiKit.TEXT_MUTED)
         val ibLangs = InfobipClient.LANGUAGES
-        val savedIbLang = Prefs.getString(this, Prefs.INFOBIP_LANG, ibLangs[0].first)
-        spinner(
+        val savedIbLang = InfobipClient.normalizeLanguage(Prefs.getString(this, Prefs.INFOBIP_LANG, "bn"))
+        infobipLangSpinner = spinner(
             infobipCard,
             ibLangs.map { it.second },
             ibLangs.indexOfFirst { it.first == savedIbLang }.coerceAtLeast(0)
@@ -1690,6 +1735,10 @@ class MainActivity : Activity() {
             ),
             multiline = true
         )
+        val ibMsgRow = UiKit.buttonRow(this, infobipCard)
+        btn(ibMsgRow, "📋 মেসেজ কপি", UiKit.BtnStyle.OUTLINE, weight = 1f) {
+            copyInfobipText("মেসেজ", infobipMsgField.text.toString())
+        }
         infobipAudioUrlField = field(
             infobipCard,
             "অথবা পাবলিক MP3/WAV URL (ঐচ্ছিক, https://... — দিলে এটাই বাজবে)",
@@ -1701,30 +1750,53 @@ class MainActivity : Activity() {
         infobipTestBtn = btn(infobipCard, "📞 Infobip ডিজিটাল টেস্ট কল পাঠান", UiKit.BtnStyle.PRIMARY) {
             val baseInput = infobipBaseUrlField.text.toString().trim()
             val typedKey = infobipApiKeyField.text.toString().trim()
-            val key = if (typedKey.isNotEmpty()) {
-                SecureStore.saveInfobipKey(this, typedKey)
-                infobipApiKeyField.setText("")
-                infobipKeyStatus.text = "✅ Infobip API key সেভ আছে (এনক্রিপ্টেড)"
-                infobipKeyStatus.setTextColor(UiKit.PRIMARY_SOFT_TEXT)
-                typedKey
-            } else {
-                SecureStore.infobipKey(this)
-            }
+            val candidateKey = if (typedKey.isNotEmpty()) typedKey else SecureStore.infobipKey(this)
             val fromRaw = infobipFromField.text.toString().trim()
             val toRaw = infobipToField.text.toString().trim()
             val msgText = infobipMsgField.text.toString().trim()
             val audioUrl = infobipAudioUrlField.text.toString().trim()
-            val lang = Prefs.getString(this, Prefs.INFOBIP_LANG, "bn-BD")
-            val gender = if (VoiceGenderLogic.fromPref(
-                    Prefs.getString(this, Prefs.OUTGOING_VOICE_GENDER, "FEMALE")
-                ) == VoiceGender.MALE
-            ) "male" else "female"
+            val lang = InfobipClient.normalizeLanguage(
+                ibLangs.getOrNull(infobipLangSpinner.selectedItemPosition)?.first
+                    ?: Prefs.getString(this, Prefs.INFOBIP_LANG, "bn")
+            )
 
-            Prefs.putString(this, Prefs.INFOBIP_BASE_URL, baseInput)
-            Prefs.putString(this, Prefs.INFOBIP_FROM, fromRaw)
-            Prefs.putString(this, Prefs.INFOBIP_TO, toRaw)
-            Prefs.putString(this, Prefs.INFOBIP_MESSAGE, msgText)
-            Prefs.putString(this, Prefs.INFOBIP_AUDIO_URL, audioUrl)
+            // Validate EVERYTHING before persisting any prefs or replacing the saved encrypted API key.
+            val req = try {
+                InfobipClient.validateRequest(
+                    baseUrlRaw = baseInput,
+                    apiKeyRaw = candidateKey,
+                    fromRaw = fromRaw,
+                    toRaw = toRaw,
+                    textRaw = msgText,
+                    languageRaw = lang,
+                    audioFileUrlRaw = audioUrl
+                )
+            } catch (e: Exception) {
+                val errMsg = "❌ ${e.message ?: "তথ্য সঠিক নয়"}"
+                infobipResultText.visibility = View.VISIBLE
+                infobipResultText.setTextColor(UiKit.WARN_TEXT)
+                infobipResultText.text = errMsg
+                toast(e.message ?: "তথ্য সঠিক নয়")
+                return@btn
+            }
+
+            if (typedKey.isNotEmpty()) {
+                SecureStore.saveInfobipKey(this, req.apiKey)
+                infobipApiKeyField.setText("")
+                val tail = if (req.apiKey.length >= 4) req.apiKey.takeLast(4) else ""
+                val maskNote = if (tail.isNotEmpty()) " (••••$tail)" else ""
+                infobipKeyStatus.text = "✅ Infobip API key সেভ আছে (এনক্রিপ্টেড)$maskNote"
+                infobipKeyStatus.setTextColor(UiKit.PRIMARY_SOFT_TEXT)
+            }
+            Prefs.putString(this, Prefs.INFOBIP_BASE_URL, req.baseUrl)
+            Prefs.putString(this, Prefs.INFOBIP_FROM, req.from)
+            Prefs.putString(this, Prefs.INFOBIP_TO, req.to)
+            Prefs.putString(this, Prefs.INFOBIP_LANG, req.language)
+            Prefs.putString(this, Prefs.INFOBIP_MESSAGE, req.text)
+            Prefs.putString(this, Prefs.INFOBIP_AUDIO_URL, req.audioFileUrl)
+            infobipBaseUrlField.setText(req.baseUrl)
+            infobipFromField.setText(req.from)
+            infobipToField.setText(req.to)
 
             infobipTestBtn.isEnabled = false
             infobipTestBtn.text = "⏳ Infobip কল পাঠানো হচ্ছে…"
@@ -1735,14 +1807,13 @@ class MainActivity : Activity() {
             Thread {
                 try {
                     val res = InfobipClient.sendVoiceCall(
-                        baseUrlRaw = baseInput,
-                        apiKey = key,
-                        fromRaw = fromRaw,
-                        toRaw = toRaw,
-                        text = msgText,
-                        language = lang,
-                        gender = gender,
-                        audioFileUrl = audioUrl
+                        baseUrlRaw = req.baseUrl,
+                        apiKey = req.apiKey,
+                        fromRaw = req.from,
+                        toRaw = req.to,
+                        text = req.text,
+                        language = req.language,
+                        audioFileUrl = req.audioFileUrl
                     )
                     val summary = "✅ কল পাঠানো হয়েছে (${res.statusName}): ${res.description}" +
                         if (res.messageId.isNotBlank()) "\nID: ${res.messageId}" else ""
@@ -1755,14 +1826,17 @@ class MainActivity : Activity() {
                         toast("Infobip টেস্ট কল পাঠানো হয়েছে")
                     }
                 } catch (e: Exception) {
-                    val errMsg = "❌ ${e.message ?: "কল পাঠানো যায়নি"}"
-                    AppLog.add(this, "Infobip কল ব্যর্থ: ${e.message ?: "unknown"}")
+                    val safeErr = InfobipClient.sanitizeErrorDetail(
+                        e.message ?: "কল পাঠানো যায়নি",
+                        req.apiKey
+                    )
+                    AppLog.add(this, "Infobip কল ব্যর্থ: $safeErr")
                     handler.post {
                         infobipTestBtn.isEnabled = true
                         infobipTestBtn.text = "📞 Infobip ডিজিটাল টেস্ট কল পাঠান"
                         infobipResultText.setTextColor(UiKit.WARN_TEXT)
-                        infobipResultText.text = errMsg
-                        toast(e.message ?: "Infobip কল ব্যর্থ")
+                        infobipResultText.text = "❌ $safeErr"
+                        toast(safeErr)
                     }
                 }
             }.start()

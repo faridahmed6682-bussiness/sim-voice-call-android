@@ -475,59 +475,163 @@ class CoreTest {
     }
 
     @Test fun infobipClientHelpers() {
-        assertEquals("https://abc123.api.infobip.com", InfobipClient.normalizeBaseUrl("abc123.api.infobip.com/"))
-        assertEquals("https://api.infobip.com", InfobipClient.normalizeBaseUrl("https://api.infobip.com/tts/3"))
-        assertEquals(null, InfobipClient.normalizeBaseUrl("http://api.infobip.com"))
+        // Host pinning: strictly https://*.api.infobip.com
+        assertEquals("https://4kp1l8.api.infobip.com", InfobipClient.normalizeBaseUrl("4kp1l8.api.infobip.com/"))
+        assertEquals("https://4kp1l8.api.infobip.com", InfobipClient.normalizeBaseUrl("https://4kp1l8.api.infobip.com/tts/3"))
+        assertEquals(null, InfobipClient.normalizeBaseUrl("https://api.infobip.com"))
+        assertEquals(null, InfobipClient.normalizeBaseUrl("https://evil.com"))
+        assertEquals(null, InfobipClient.normalizeBaseUrl("https://4kp1l8.api.infobip.com.evil.com"))
+        assertEquals(null, InfobipClient.normalizeBaseUrl("http://4kp1l8.api.infobip.com"))
+        assertEquals(null, InfobipClient.normalizeBaseUrl("https://user@4kp1l8.api.infobip.com"))
         assertEquals(null, InfobipClient.normalizeBaseUrl("   "))
 
-        assertEquals("8801712345678", InfobipClient.normalizePhone("01712-345 678"))
-        assertEquals("8801712345678", InfobipClient.normalizePhone("০১৭১২-৩৪৫৬৭৮"))
-        assertEquals("8801712345678", InfobipClient.normalizePhone("+8801712345678"))
-        assertEquals("442032864231", InfobipClient.normalizePhone("00442032864231"))
-        assertEquals(null, InfobipClient.normalizePhone("1234"))
+        // Strict BD mobile normalization (Bangla digits, +, 01, 8801)
+        assertEquals("8801712345678", InfobipClient.normalizeBdMobile("01712-345 678"))
+        assertEquals("8801712345678", InfobipClient.normalizeBdMobile("০১৭১২-৩৪৫৬৭৮"))
+        assertEquals("8801636410157", InfobipClient.normalizeBdMobile("+8801636410157"))
+        assertEquals("8801636410157", InfobipClient.normalizeBdMobile("008801636410157"))
+        assertEquals(null, InfobipClient.normalizeBdMobile("8801112345678")) // invalid operator 11
+        assertEquals(null, InfobipClient.normalizeBdMobile("442032864231"))  // non-BD
+        assertEquals(null, InfobipClient.normalizeBdMobile("1234"))
+        assertEquals(null, InfobipClient.normalizeBdMobile(""))
 
-        val ttsPayload = InfobipClient.buildVoicePayload(
-            from = "442032864231",
-            to = "8801712345678",
-            text = "হ্যালো",
-            language = "bn-BD",
-            gender = "female"
-        )
-        assertTrue(ttsPayload.contains("\"destinations\":[{\"to\":\"8801712345678\"}]"))
-        assertTrue(ttsPayload.contains("\"from\":\"442032864231\""))
-        assertTrue(ttsPayload.contains("\"language\":\"bn-BD\""))
-        assertTrue(ttsPayload.contains("\"gender\":\"female\""))
-        assertTrue(!ttsPayload.contains("audioFileUrl"))
+        // Optional From normalization
+        assertEquals("", InfobipClient.normalizeOptionalFrom("   "))
+        assertEquals("8801636410157", InfobipClient.normalizeOptionalFrom("01636410157"))
+        assertEquals("8801636410157", InfobipClient.normalizeOptionalFrom("০১৬৩৬৪১০১৫৭"))
+        assertEquals(null, InfobipClient.normalizeOptionalFrom("12"))
 
-        val audioPayload = InfobipClient.buildVoicePayload(
-            from = "",
-            to = "8801712345678",
-            text = "ignored",
-            language = "bn-BD",
-            gender = "male",
-            audioFileUrl = "https://example.com/voice.mp3"
-        )
-        assertTrue(audioPayload.contains("\"destinations\":[{\"to\":\"8801712345678\"}]"))
-        assertTrue(audioPayload.contains("\"audioFileUrl\":\"https://example.com/voice.mp3\""))
-        assertTrue(!audioPayload.contains("\"from\""))
+        // Language normalization
+        assertEquals("bn", InfobipClient.normalizeLanguage("bn-BD"))
+        assertEquals("bn", InfobipClient.normalizeLanguage("bn-IN"))
+        assertEquals("bn", InfobipClient.normalizeLanguage(""))
+        assertEquals("en", InfobipClient.normalizeLanguage("en"))
 
-        val okResp = InfobipClient.parseResponse(
-            200,
-            """{"messages":[{"to":"8801712345678","messageId":"mid-1","status":{"name":"PENDING_ACCEPTED","description":"Message accepted"}}]}"""
-        )
-        assertTrue(okResp.ok)
-        assertEquals("mid-1", okResp.messageId)
-        assertEquals("PENDING_ACCEPTED", okResp.statusName)
+        // Payload builder guard: never emits destinations:[{"to":""}]
+        var emptyToFailed = false
+        try {
+            InfobipClient.buildVoicePayload(from = "", to = "", text = "হ্যালো", language = "bn")
+        } catch (_: InfobipClient.InfobipError) {
+            emptyToFailed = true
+        }
+        assertTrue(emptyToFailed)
 
+        // Full validation errors (>120 chars, >2 entries) preserved + secret redacted
+        val fakeKey = "test-secret-token-xyz-987654321"
+        val longBody = """{"requestError":{"serviceException":{"text":"Invalid request for App $fakeKey","validationErrors":{"messages[0].destinations":"must not be empty","messages[0].text":"text field contains unsupported characters that exceed normal length for verification testing","messages[0].language":"unsupported locale format provided by client"}}}}"""
         var errMsg = ""
         try {
-            InfobipClient.parseResponse(
-                400,
-                """{"requestError":{"serviceException":{"text":"Invalid request","validationErrors":{"messages[0].from":["must not be blank"]}}}}"""
-            )
+            InfobipClient.parseResponse(400, longBody, fakeKey)
         } catch (e: InfobipClient.InfobipError) {
             errMsg = e.message.orEmpty()
         }
-        assertTrue(errMsg.contains("messages[0].from"))
+        assertTrue(errMsg.contains(" — "))
+        assertTrue(errMsg.contains("messages[0].destinations: must not be empty"))
+        assertTrue(errMsg.contains("messages[0].language: unsupported locale format provided by client"))
+        assertTrue(errMsg.length > 160)
+        assertTrue(!errMsg.contains(fakeKey))
+        assertTrue(errMsg.contains("[REDACTED]"))
+
+        // 2xx with per-message REJECTED status must throw InfobipError
+        var rejectedThrew = false
+        try {
+            InfobipClient.parseResponse(
+                200,
+                """{"messages":[{"to":"8801636410157","messageId":"mid-r","status":{"groupName":"REJECTED","name":"REJECTED_DESTINATION","description":"Destination not allowed on trial"}}]}"""
+            )
+        } catch (e: InfobipClient.InfobipError) {
+            rejectedThrew = e.message.orEmpty().contains("REJECTED_DESTINATION")
+        }
+        assertTrue(rejectedThrew)
+    }
+
+    @Test fun infobipFakeTransportIntegration() {
+        var capturedUrl = ""
+        var capturedAuth = ""
+        var capturedBody = ""
+        var callCount = 0
+        val okTransport = InfobipClient.HttpTransport { url, auth, body ->
+            callCount++
+            capturedUrl = url
+            capturedAuth = auth
+            capturedBody = body
+            InfobipClient.HttpResp(
+                200,
+                """{"messages":[{"to":"8801636410157","messageId":"mid-ok","status":{"groupName":"PENDING","name":"PENDING_ACCEPTED","description":"Message accepted"}}]}"""
+            )
+        }
+
+        // 1. Optional blank From + Bangla-digit To + legacy bn-BD -> proven shape (language "bn", no voice, no from)
+        val fakeKey = "dummy-key-for-unit-test-only"
+        val res = InfobipClient.sendVoiceCall(
+            baseUrlRaw = "4kp1l8.api.infobip.com",
+            apiKey = fakeKey,
+            fromRaw = "",
+            toRaw = "০১৬৩৬৪১০১৫৭",
+            text = "হ্যালো টেস্ট",
+            language = "bn-BD",
+            audioFileUrl = "",
+            transport = okTransport
+        )
+        assertTrue(res.ok)
+        assertEquals("mid-ok", res.messageId)
+        assertEquals(1, callCount)
+        assertEquals("https://4kp1l8.api.infobip.com/tts/3/advanced", capturedUrl)
+        assertEquals("App $fakeKey", capturedAuth)
+        val parsed = MiniJson.parse(capturedBody) as Map<*, *>
+        val msgs = parsed["messages"] as List<*>
+        val msg = msgs[0] as Map<*, *>
+        val dests = msg["destinations"] as List<*>
+        val dest0 = dests[0] as Map<*, *>
+        assertEquals("8801636410157", dest0["to"])
+        assertEquals("bn", msg["language"])
+        assertEquals("হ্যালো টেস্ট", msg["text"])
+        assertTrue(!msg.containsKey("voice"))
+        assertTrue(!msg.containsKey("from"))
+
+        // 2. Filled optional From is included cleanly
+        InfobipClient.sendVoiceCall(
+            baseUrlRaw = "https://4kp1l8.api.infobip.com",
+            apiKey = fakeKey,
+            fromRaw = "01636410157",
+            toRaw = "8801636410157",
+            text = "হ্যালো",
+            language = "bn",
+            transport = okTransport
+        )
+        val msgWithFrom = ((MiniJson.parse(capturedBody) as Map<*, *>)["messages"] as List<*>)[0] as Map<*, *>
+        assertEquals("8801636410157", msgWithFrom["from"])
+
+        // 3. Invalid host or invalid To fails BEFORE HTTP call is sent
+        val beforeBad = callCount
+        var badHostThrew = false
+        try {
+            InfobipClient.sendVoiceCall(
+                baseUrlRaw = "https://example.com",
+                apiKey = fakeKey,
+                fromRaw = "",
+                toRaw = "8801636410157",
+                text = "test",
+                transport = okTransport
+            )
+        } catch (_: InfobipClient.InfobipError) {
+            badHostThrew = true
+        }
+        assertTrue(badHostThrew)
+        var badToThrew = false
+        try {
+            InfobipClient.sendVoiceCall(
+                baseUrlRaw = "https://4kp1l8.api.infobip.com",
+                apiKey = fakeKey,
+                fromRaw = "",
+                toRaw = "12345",
+                text = "test",
+                transport = okTransport
+            )
+        } catch (_: InfobipClient.InfobipError) {
+            badToThrew = true
+        }
+        assertTrue(badToThrew)
+        assertEquals(beforeBad, callCount)
     }
 }

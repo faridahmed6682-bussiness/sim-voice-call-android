@@ -168,6 +168,8 @@ class MainActivity : Activity() {
     private lateinit var infobipResultText: TextView
     private lateinit var infobipTestBtn: Button
     private lateinit var infobipVoiceSpinner: Spinner
+    private lateinit var infobipVoiceInfoText: TextView
+    private lateinit var infobipPreviewBtn: Button
     private lateinit var infobipUploadSendBtn: Button
     private lateinit var infobipQueueStatusText: TextView
     private lateinit var infobipBulkAudioBtn: Button
@@ -175,6 +177,7 @@ class MainActivity : Activity() {
     private lateinit var infobipBulkStopBtn: Button
     private lateinit var serverFetchToQueueBtn: Button
     private var infobipVoiceItems: List<Recording> = emptyList()
+    @Volatile private var infobipPreviewPlaying = false
     @Volatile private var infobipBulkRunning = false
     @Volatile private var infobipBulkStopFlag = false
     private var elevenVoices: List<ElevenLabsClient.VoiceItem> = emptyList()
@@ -1896,7 +1899,61 @@ class MainActivity : Activity() {
             11.5f,
             UiKit.TEXT_MUTED
         )
-        infobipVoiceSpinner = spinner(infobipCard, listOf("ভয়েস লোড হচ্ছে…"), 0) {}
+        infobipVoiceSpinner = spinner(infobipCard, listOf("ভয়েস লোড হচ্ছে…"), 0) { pos ->
+            if (infobipPreviewPlaying) {
+                VoicePlayer.stop()
+                infobipPreviewPlaying = false
+                if (::infobipPreviewBtn.isInitialized) infobipPreviewBtn.text = "▶ ভয়েস শুনুন"
+            }
+            updateInfobipVoiceInfo(pos)
+        }
+        infobipVoiceInfoText = label(infobipCard, "ভয়েস বাছাই করুন…", 12f, UiKit.TEXT_MUTED)
+        val ibVoicePrevRow = UiKit.buttonRow(this, infobipCard)
+        infobipPreviewBtn = btn(ibVoicePrevRow, "▶ ভয়েস শুনুন", UiKit.BtnStyle.PRIMARY, weight = 1f) {
+            if (infobipPreviewPlaying) {
+                VoicePlayer.stop()
+                infobipPreviewPlaying = false
+                infobipPreviewBtn.text = "▶ ভয়েস শুনুন"
+                return@btn
+            }
+            val selectedRec = infobipVoiceItems.getOrNull(infobipVoiceSpinner.selectedItemPosition)
+            if (selectedRec == null) {
+                toast("আগে একটি ভয়েস তৈরি বা ফোন থেকে বাছুন")
+                return@btn
+            }
+            val f = Recordings.file(this, selectedRec)
+            if (!f.exists() || f.length() <= 0L) {
+                toast("অডিও ফাইলটি পাওয়া যায়নি")
+                return@btn
+            }
+            infobipPreviewPlaying = true
+            infobipPreviewBtn.text = "⏹ থামান"
+            VoicePlayer.playPreview(
+                this,
+                VoiceSource.Rec(f, selectedRec.name),
+                AudioRouter.effectiveCallBoost(this, Prefs.getBool(this, Prefs.BOOST, true)),
+                done = {
+                    handler.post {
+                        infobipPreviewPlaying = false
+                        if (::infobipPreviewBtn.isInitialized) infobipPreviewBtn.text = "▶ ভয়েস শুনুন"
+                    }
+                },
+                error = { err ->
+                    handler.post {
+                        infobipPreviewPlaying = false
+                        if (::infobipPreviewBtn.isInitialized) infobipPreviewBtn.text = "▶ ভয়েস শুনুন"
+                        toast(err)
+                    }
+                }
+            )
+        }
+        btn(ibVoicePrevRow, "📁 ফোন থেকে বাছুন", UiKit.BtnStyle.OUTLINE, weight = 1f) {
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                type = "audio/*"
+                addCategory(Intent.CATEGORY_OPENABLE)
+            }
+            startActivityForResult(intent, REQ_IMPORT_AUDIO)
+        }
         btn(infobipCard, "↻ ভয়েস তালিকা রিফ্রেশ", UiKit.BtnStyle.OUTLINE) {
             refreshInfobipVoices()
             toast("ভয়েস তালিকা আপডেট হয়েছে")
@@ -1906,6 +1963,11 @@ class MainActivity : Activity() {
             "📤 বাছাই করা ভয়েস আপলোড ও Infobip কল পাঠান",
             UiKit.BtnStyle.TONAL
         ) {
+            if (infobipPreviewPlaying) {
+                VoicePlayer.stop()
+                infobipPreviewPlaying = false
+                infobipPreviewBtn.text = "▶ ভয়েস শুনুন"
+            }
             val selectedRec = infobipVoiceItems.getOrNull(infobipVoiceSpinner.selectedItemPosition)
             if (selectedRec == null) {
                 toast("আগে ভয়েস ট্যাবে একটি রেকর্ডিং বা AI ভয়েস তৈরি করুন")
@@ -3596,8 +3658,41 @@ class MainActivity : Activity() {
         }
         infobipVoiceSpinner.adapter = adapter
         val selectedId = Prefs.getString(this, Prefs.RECORDING_ID, "")
-        val idx = items.indexOfFirst { it.id == selectedId }
-        if (idx >= 0) infobipVoiceSpinner.setSelection(idx)
+        val idx = items.indexOfFirst { it.id == selectedId }.coerceAtLeast(0)
+        if (items.isNotEmpty()) infobipVoiceSpinner.setSelection(idx)
+        updateInfobipVoiceInfo(idx)
+    }
+
+    private fun updateInfobipVoiceInfo(pos: Int) {
+        if (!::infobipVoiceInfoText.isInitialized) return
+        val rec = infobipVoiceItems.getOrNull(pos)
+        if (rec == null) {
+            infobipVoiceInfoText.setTextColor(UiKit.TEXT_MUTED)
+            infobipVoiceInfoText.text = "কোনো ভয়েস সেভ নেই — '📁 ফোন থেকে বাছুন' অথবা ভয়েস ট্যাবে রেকর্ড/AI ভয়েস তৈরি করুন।"
+            return
+        }
+        val f = Recordings.file(this, rec)
+        val ext = f.extension.lowercase()
+        val kb = (f.length() / 1024L).coerceAtLeast(1L)
+        val durSec = try {
+            VoicePlayer.durationMs(VoiceSource.Rec(f, rec.name)) / 1000L
+        } catch (_: Exception) { 0L }
+        val srcBn = when (rec.source) {
+            "elevenlabs" -> "ক্লোন AI"
+            "gemini-tts" -> "Gemini AI"
+            "ai-tts" -> "AI ভয়েস"
+            "imported" -> "ইমপোর্ট"
+            else -> "রেকর্ড"
+        }
+        val checkMsg = try {
+            InfobipClient.validateAudioFile(f)
+            "✅ Infobip-এর জন্য প্রস্তুত"
+        } catch (e: Exception) {
+            "⚠️ ${e.message ?: "অডিও ফাইল ঠিক নয়"}"
+        }
+        val ready = checkMsg.startsWith("✅")
+        infobipVoiceInfoText.setTextColor(if (ready) UiKit.PRIMARY_SOFT_TEXT else UiKit.WARN_TEXT)
+        infobipVoiceInfoText.text = "$srcBn · ${ext.uppercase()} · ${durSec}s · ${kb} KB — $checkMsg"
     }
 
     private fun refreshInfobipQueueStatus() {
